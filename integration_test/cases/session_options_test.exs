@@ -18,7 +18,7 @@ defmodule SurfBoard.Integration.SessionOptionsTest do
     :ok
   end
 
-  for driver <- [:chrome_cdp, :chrome, :firefox, :lightpanda] do
+  for driver <- [:chrome_cdp, :firefox, :lightpanda] do
     @tag driver
     test "#{driver}: :base_url resolves relative visit/2 paths" do
       {:ok, session} = start_test_session(unquote(driver), base_url: FixtureServer.base_url())

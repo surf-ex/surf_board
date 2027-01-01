@@ -10,4 +10,3 @@ erl_crash.dump
 .claude/
 /chrome/
 .browsers/
-/priv/bidi-server/node_modules/

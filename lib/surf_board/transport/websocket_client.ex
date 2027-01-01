@@ -1,12 +1,7 @@
 defmodule SurfBoard.Transport.WebSocketClient do
   @moduledoc false
-  # GenServer managing a single WebSocket connection per session —
-  # BiDi's connection owner. Despite once living under
-  # `Drivers.ChromeBiDi`, nothing here is Chrome- or chromium-bidi-
-  # sidecar-specific: it's plain BiDi wire framing over
-  # `Transport.WireSocket`, indifferent to what's on the other end of
-  # the socket (a real Firefox BiDi endpoint would use this same
-  # module unchanged).
+  # GenServer managing one WebSocket to a BiDi browser: plain BiDi wire
+  # framing over `Transport.WireSocket`, with nothing browser-specific.
   #
   # The Mint connect/upgrade/encode/decode plumbing lives in
   # `SurfBoard.Transport.WireSocket`, shared with `SurfBoard.Transport.WebSocket`
@@ -15,11 +10,7 @@ defmodule SurfBoard.Transport.WebSocketClient do
   # returns a wire id immediately and delivers the reply later via
   # `{:v2_response, wire_id, result}` sent to the given owner pid;
   # events broadcast as `{:v2_event, method, event}` to subscribers —
-  # so `Transport.Actor` can treat this exactly like a `:remote`
-  # socket owner, with no protocol-specific dispatch of its own. Only
-  # the cardinality differs (one session per WebSocketClient, vs. many
-  # sessions sharing one `SurfBoard.Transport.WebSocket`), which `Actor` doesn't
-  # need to know about.
+  # so `Transport.Actor` can treat either the same.
   #
   # `send_command`/`send_command_flat` stay as a synchronous
   # convenience (mirrors `SurfBoard.Transport.WebSocket.send_sync/4`) for callers

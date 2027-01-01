@@ -26,11 +26,6 @@ defmodule SurfBoard.Clients.CDP.Acquire do
   # callers merge their own driver-specific `driver_state` fields
   # (`shared_connection?: true` for ChromeCDP, `server_pid: pid` for
   # Lightpanda's spawn mode) via `extra_driver_state`.
-  #
-  # `Driver.ChromeBiDi` doesn't use either shape — its bring-up
-  # (session.subscribe, the preload-script bootstrap) is BiDi-specific
-  # enough that sharing would cost more than it'd save; see that
-  # module directly.
 
   alias SurfBoard.Clients.CDP.Client, as: CDPClient
   alias SurfBoard.Transport.DriverState

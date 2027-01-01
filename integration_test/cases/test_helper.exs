@@ -11,10 +11,9 @@ Application.put_env(:surf_board, :base_url, SurfBoard.Integration.FixtureServer.
 # these same shared instances rather than needing SURF_BOARD_CHROME_URL
 # configured for a truly separate remote Chrome.
 :ok = SurfBoard.Integration.DriverSupervisor.start_default(SurfBoard.Driver.ChromeCDP.child_spec([]))
-:ok = SurfBoard.Integration.DriverSupervisor.start_default(SurfBoard.Driver.ChromeBiDi.default_child_spec())
 :ok = SurfBoard.Integration.DriverSupervisor.start_default(SurfBoard.Driver.Lightpanda.maybe_default_child_spec())
 
-# Firefox isn't part of the default `mix surf_board.install` yet.
+# SURF_BOARD_FIREFOX_PATH or an older `.browsers/` may leave Firefox out.
 exclude =
   case SurfBoard.Driver.Firefox.validate() do
     :ok ->

@@ -41,8 +41,8 @@ defmodule SurfBoard.Clients.BiDi.Dialogs do
 
   defp subscribe(%Session{ws_pid: ws_pid, browsing_context: ctx}) do
     # Scope to the session's browsing context so a sibling test's
-    # dialog can't land in our handler. chromium-bidi makes the
-    # session.subscribe call idempotent.
+    # dialog can't land in our handler. Subscribing again
+    # to the same event is harmless.
     {sub_method, sub_params} =
       Commands.subscribe(["browsingContext.userPromptOpened"], [ctx])
 

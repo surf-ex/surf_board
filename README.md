@@ -1,6 +1,6 @@
 # SurfBoard
 
-Concurrent browser automation for Elixir — drive Chrome, Chromium, or Lightpanda via CDP/BiDi.
+Concurrent browser automation for Elixir — drive Chrome, Firefox, or Lightpanda via CDP/BiDi.
 
 SurfBoard is the browser-driving layer extracted from [Wallabidi](https://github.com/u2i/wallabidi):
 navigation, element finding, JS execution, screenshots, cookies, and window/frame/dialog handling,
@@ -57,10 +57,9 @@ that module, not a separate module or a runtime option:
 - **`Driver.ChromeCDP`** — real Chrome/Chromium via the DevTools Protocol.
   `start_link/1` spawns and owns a local Chrome process; `connect/1`
   connects to one you don't manage.
-- **`Driver.ChromeBiDi`** — real Chrome over WebDriver BiDi (chromium-bidi).
-- **`Driver.Firefox`** — real Firefox over WebDriver BiDi, no sidecar. Early:
-  an instance runs one session at a time (`{:error, :session_in_use}`
-  otherwise). Install it with `mix surf_board.install.firefox`.
+- **`Driver.Firefox`** — real Firefox over WebDriver BiDi. `start_link/1`
+  spawns and owns a local Firefox. Early: an instance runs one session at a
+  time (`{:error, :session_in_use}` otherwise).
 - **`Driver.Lightpanda`** — a lightweight headless browser, faster to start
   and run than Chrome. `start_link/1` spawns and owns a shared instance
   every session multiplexes over; `spawn_session/1` spawns a private
@@ -93,8 +92,7 @@ mix surf_board.install
 
 ```bash
 mix test                           # unit tests
-SURF_BOARD_INTEGRATION=1 mix test  # real Chrome (CDP + BiDi) and Lightpanda; run `mix surf_board.install` first.
-                                   # Firefox too, after `mix surf_board.install.firefox`
+SURF_BOARD_INTEGRATION=1 mix test  # real Chrome, Firefox and Lightpanda; run `mix surf_board.install` first
 ```
 
 ## Status

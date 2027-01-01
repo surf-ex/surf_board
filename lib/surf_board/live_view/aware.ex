@@ -93,8 +93,7 @@ defmodule SurfBoard.LiveView.Aware do
       {:ok, _} ->
         :ok
 
-      # BiDi: chromium-bidi raises "Cannot find context with specified id"
-      # when we evaluate against a browsing context whose document was
+      # Chrome raises "Cannot find context with specified id" when we evaluate against a browsing context whose document was
       # destroyed by a navigation mid-flight. Treat that as :page_navigated
       # — the patch promise is gone with the old context, but we know
       # navigation happened.

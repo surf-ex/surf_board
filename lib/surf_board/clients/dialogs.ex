@@ -3,7 +3,7 @@ defmodule SurfBoard.Clients.Dialogs do
 
   # JavaScript dialog handling (alert/confirm/prompt). One of the
   # vendor-specific dimensions of a driver Spec. Three impls today:
-  # ChromeCDP (uses CDP Page.handleJavaScriptDialog), ChromeBiDi (uses
+  # ChromeCDP (uses CDP Page.handleJavaScriptDialog), Firefox (uses
   # BiDi browsingContext.handleUserPrompt), Unsupported (Lightpanda —
   # the JS engine doesn't surface dialogs to CDP; calls the fun and
   # returns empty text).

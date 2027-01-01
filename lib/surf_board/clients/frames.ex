@@ -9,7 +9,7 @@ defmodule SurfBoard.Clients.Frames do
   #
   #   * `ChromeCDP`     — CDP DOM.describeNode + focus_frame_by_id
   #                       (tracks frame executionContextIds on the actor)
-  #   * `ChromeBiDi`    — BiDi child_context_for_iframe, pushes the
+  #   * `Firefox`       — BiDi child_context_for_iframe, pushes the
   #                       child browsing-context id onto the actor's
   #                       frame_stack
   #   * `Unsupported`   — Lightpanda (no iframe support)

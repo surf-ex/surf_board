@@ -1,37 +1,18 @@
-defmodule SurfBoard.Transport.Strategy.BiDiTest do
+defmodule SurfBoard.Driver.FirefoxTest do
   use ExUnit.Case, async: false
 
-  alias SurfBoard.Driver.BiDi.Server, as: BidiServer
+  alias SurfBoard.Driver.Firefox
   alias SurfBoard.Transport.Protocol
 
   @moduletag :browser
 
   setup do
-    {:ok, server} = BidiServer.start_link([])
-    ws_url = BidiServer.ws_url(server)
-
-    base_url =
-      ws_url
-      |> URI.parse()
-      |> Map.put(:scheme, "http")
-      |> Map.put(:path, nil)
-      |> URI.to_string()
-
-    on_exit(fn ->
-      try do
-        if Process.alive?(server), do: GenServer.stop(server, :normal, 1_000)
-      catch
-        :exit, _ -> :ok
-      end
-    end)
-
-    {:ok, base_url: base_url}
+    start_supervised!({Firefox, name: __MODULE__.Firefox})
+    :ok
   end
 
-  test "start_session brings up a session with a populated browsing_context", %{
-    base_url: base_url
-  } do
-    {:ok, session} = start(base_url)
+  test "start_session brings up a session with a populated browsing_context" do
+    {:ok, session} = start()
 
     assert is_binary(session.browsing_context)
     assert session.browsing_context != ""
@@ -39,8 +20,8 @@ defmodule SurfBoard.Transport.Strategy.BiDiTest do
     assert is_pid(session.ws_pid)
   end
 
-  test "navigate via Protocol.cdp_send reaches the page", %{base_url: base_url} do
-    {:ok, session} = start(base_url)
+  test "navigate via Protocol.cdp_send reaches the page" do
+    {:ok, session} = start()
 
     {:ok, result} =
       Protocol.cdp_send(
@@ -59,8 +40,8 @@ defmodule SurfBoard.Transport.Strategy.BiDiTest do
     assert result["url"] == "about:blank"
   end
 
-  test "await_page_load resolves on browsingContext.load", %{base_url: base_url} do
-    {:ok, session} = start(base_url)
+  test "await_page_load resolves on browsingContext.load" do
+    {:ok, session} = start()
 
     # Don't wait for "complete" — we want the navigation reply to
     # come back BEFORE the load milestone, so we can prove that
@@ -82,13 +63,13 @@ defmodule SurfBoard.Transport.Strategy.BiDiTest do
     assert :ok = Protocol.await_page_load(session, nav, "load", 10_000)
   end
 
-  test "await_page_load times out for unknown navigation id", %{base_url: base_url} do
-    {:ok, session} = start(base_url)
+  test "await_page_load times out for unknown navigation id" do
+    {:ok, session} = start()
     assert :timeout = Protocol.await_page_load(session, "no-such-nav", "load", 200)
   end
 
-  test "bootstrap channel routes a find result", %{base_url: base_url} do
-    {:ok, session} = start(base_url)
+  test "bootstrap channel routes a find result" do
+    {:ok, session} = start()
 
     # Navigate to a tiny page with two .item divs so the bootstrap
     # has something to find. wait: complete so the page is interactive
@@ -131,12 +112,12 @@ defmodule SurfBoard.Transport.Strategy.BiDiTest do
     assert {:ok, 2, _meta} = Protocol.await_find_result(session, query_id, 5_000)
   end
 
-  test "session shuts down cleanly when owner exits", %{base_url: base_url} do
+  test "session shuts down cleanly when owner exits" do
     test_pid = self()
 
     owner =
       spawn(fn ->
-        {:ok, session} = start(base_url, owner: self())
+        {:ok, session} = start(owner: self())
         send(test_pid, {:session, session})
 
         receive do
@@ -157,7 +138,7 @@ defmodule SurfBoard.Transport.Strategy.BiDiTest do
     assert_receive {:DOWN, ^actor_ref, :process, _, _}, 5_000
   end
 
-  defp start(base_url, extra \\ []) do
-    SurfBoard.Driver.ChromeBiDi.start_session(Keyword.merge([bidi_url: base_url], extra))
+  defp start(opts \\ []) do
+    Firefox.start_session(__MODULE__.Firefox, opts)
   end
 end

@@ -5,7 +5,7 @@ defmodule SurfBoard.Clients.Permissions do
   # vendor-specific dimensions of a driver Spec.
   #
   #   * `Clients.CDP.Permissions` — CDP `Browser.grantPermissions`.
-  #     ChromeBiDi (no BiDi permissions API wired up yet) and
+  #     Firefox (no BiDi permissions API wired up yet) and
   #     Lightpanda (no camera/mic or getUserMedia support at all)
   #     leave `spec.grant_permissions` as `nil` instead of naming a
   #     module — `Browser.Form.grant_permissions/2` raises

@@ -1,7 +1,7 @@
 # Implementing a Driver
 
 A **driver** is `SurfBoard.Driver.<Vendor>` — one module per vendor
-(`Driver.ChromeCDP`, `Driver.ChromeBiDi`, `Driver.Lightpanda`): a
+(`Driver.ChromeCDP`, `Driver.Firefox`, `Driver.Lightpanda`): a
 self-contained OTP module owning everything needed to get a session
 running against it — its own supervision (if it needs any), its own
 connection-handling, its own capability-dispatch `Spec`, and its own
@@ -72,7 +72,7 @@ modules ended up with no test coverage at all before the drift was
 caught. A shared interface — or a shared module, or a split with no
 real difference underneath it — with no second real implementor isn't
 reuse, it's just an extra hop or a false merge either way. Read
-`lib/surf_board/driver/chrome_cdp.ex`, `chrome_bidi.ex`, and
+`lib/surf_board/driver/chrome_cdp.ex`, `firefox.ex`, and
 `lightpanda.ex` directly to see what each driver's connection-handling
 actually looks like now — they're a genuinely useful reference for how
 different each vendor's real needs are (`Driver.ChromeCDP` caches one
@@ -80,9 +80,9 @@ shared WebSocket in a GenServer parameterized identically by both its
 entry points; `Driver.Lightpanda`'s three modes cache
 nothing and share one fresh-WS bring-up sequence that only differs in
 where the URL comes from and whether there's a process to kill on
-teardown;
-`Driver.ChromeBiDi` caches nothing either and does one POST-then-WS
-per session).
+teardown; `Driver.Firefox` holds one socket for the life of its Firefox,
+because Firefox allows only one BiDi session, and restarts both
+together).
 
 Underneath both, `SurfBoard.Transport.WireSocket` is shared low-level Mint
 WebSocket plumbing (connect, upgrade, encode/decode, frame dispatch) — it
@@ -123,7 +123,7 @@ suite the same way the other two do.
   identically (see any driver's `post_start/2` for the exact two
   lines).
 * **`validate_<mode>/0`** (or bare `validate/0` if your driver has
-  only one connection mode, like `Driver.ChromeBiDi`) — a plain
+  only one connection mode, like `Driver.Firefox`) — a plain
   function per mode (no callback contract to satisfy, and no single
   `validate/0` branching on a mode argument — see
   [One vendor, several connection-mode functions](#one-vendor-several-connection-mode-functions)
@@ -222,8 +222,8 @@ a new connection mode for an existing vendor).
    `start_session_acquired/3` helper that differs only in whether
    there's a process to spawn/kill. `Driver.ChromeCDP` shows the
    "cache one shared connection, parameterized identically by both
-   entry points" pattern. `Driver.ChromeBiDi` shows the "cache
-   nothing, one POST + one WS per session, only one mode" pattern. A
+   entry points" pattern. `Driver.Firefox` shows the "one browser and one
+   socket that live and die together, only one mode" pattern. A
    minimal skeleton for a driver with one connection mode (extend with
    more named functions, and named `validate_<mode>/0`s, if you need
    more):
@@ -272,9 +272,8 @@ a new connection mode for an existing vendor).
        # Whatever process(es) your connection needs — a Supervisor
        # wrapping them (see Driver.ChromeCDP's own `Supervised`
        # submodule and `start_worker/3` for the "I am a GenServer,
-       # here's my child spec" shape, or Driver.ChromeBiDi's
-       # `Supervised` for the "I supervise a sidecar, I hold no state
-       # myself" shape), or a bare GenServer.start_link/3 if your
+       # here's my child spec" shape, or Driver.Firefox's
+       # for the "restart both together" shape), or a bare GenServer.start_link/3 if your
        # driver itself is the process.
      end
 
@@ -376,8 +375,8 @@ a new connection mode for an existing vendor).
      protocol's equivalent.
    * **`owns_socket?`** — `true` if that socket serves only this
      session, so the actor closes it when the session ends
-     (`Driver.Lightpanda`, `Driver.ChromeBiDi`); `false` (the default)
-     if other sessions share it (`Driver.ChromeCDP`).
+     (`Driver.Lightpanda`); `false` (the default) if the driver owns
+     it (`Driver.ChromeCDP`, `Driver.Firefox`).
    * **`load`** — `:buffer` if your protocol's load-milestone event can
      fire more than once and should persist until consumed (CDP's
      `Page.lifecycleEvent`); `:wake_once` if it fires exactly once per
@@ -532,18 +531,12 @@ dispatching through `wire_protocol` or bolting it onto `Client`.
 
 ## Adding a new protocol (or a second BiDi vendor)
 
-If you're bringing a vendor that speaks BiDi natively — Firefox, for
-instance — check first whether `SurfBoard.Clients.BiDi.{Client,Wire,
-Commands,ResponseParser}` is actually protocol-generic already (BiDi is a
-W3C spec; it lives under the vendor-neutral `Clients.BiDi` namespace on the
-assumption that it is) versus whether `chromium-bidi` — the Node sidecar
-`SurfBoard.Driver.ChromeBiDi.Supervised` spawns to get Chrome speaking BiDi at
-all — has leaked into the client code despite that. A vendor with *native*
-BiDi support doesn't need that sidecar; it needs a `Server`-equivalent that
-launches the vendor's browser directly and hands back its WebSocket URL. If
-the protocol client turns out to have Chrome-specific assumptions baked in
-after all, fix those in place — `Clients.BiDi` is meant to be shared by
-`Driver.ChromeBiDi` and your new driver, not duplicated per vendor.
+`SurfBoard.Clients.BiDi.*` is meant to be browser-neutral (BiDi is a W3C
+spec), but `Driver.Firefox` is its only user today. If you bring another
+browser that speaks BiDi and find Firefox assumptions in there, fix them in
+place rather than duplicating the client. Your driver then needs a
+`Server` equivalent that launches the browser and returns its WebSocket URL
+(see `lib/surf_board/driver/firefox/server.ex`).
 
 Adding a genuinely new wire protocol (neither CDP nor BiDi) is a much bigger
 undertaking — you'd be writing the `Clients.<Protocol>.*` analogue of

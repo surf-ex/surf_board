@@ -2,7 +2,7 @@ defmodule SurfBoard.Driver.Firefox.Server do
   @moduledoc false
 
   # Owns one local Firefox process. Firefox speaks WebDriver BiDi
-  # itself, so there is no sidecar: it prints its WebSocket URL on
+  # itself: it prints its WebSocket URL on
   # stderr once it's listening (on 127.0.0.1, on a port it picks).
 
   use GenServer
