@@ -4,9 +4,9 @@ defmodule SurfBoard.Transport.Common do
   # Shared per-session state-machine helpers used by
   # `SurfBoard.Transport.Actor` — the one generic actor implementation
   # that now covers every driver (Chrome CDP shared-WS, Lightpanda
-  # fused per-session, Chrome BiDi). Every driver's config varies wire
-  # protocol (CDP/BiDi) and connection model (shared/fused socket,
-  # inline/spawn_link send), but they all drive the same waiter state
+  # per-session WS, Chrome BiDi). Every driver's config varies wire
+  # protocol (CDP/BiDi) and connection model (shared or per-session
+  # socket), but they all drive the same waiter state
   # machine for find / page-load / page-ready / frame tracking.
   # Centralising that here is what let the three original hand-written
   # actor modules collapse into one.

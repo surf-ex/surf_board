@@ -20,24 +20,36 @@ defmodule SurfBoard.Integration.SessionLifecycleTest do
     end
   end
 
-  # A BiDi session's WebSocket is its chromium-bidi session (and
-  # browser); it must close with the session.
-  test "chrome: end_session closes the session's socket" do
-    {:ok, session} = start_test_session(:chrome)
-    ref = Process.monitor(session.ws_pid)
+  # These drivers give each session its own WebSocket, which must close
+  # with the session (on BiDi it also keeps a whole browser running).
+  for driver <- [:chrome, :lightpanda] do
+    test "#{driver}: end_session closes the session's socket" do
+      {:ok, session} = start_test_session(unquote(driver))
+      ref = Process.monitor(session.ws_pid)
 
-    SurfBoard.end_session(session)
+      SurfBoard.end_session(session)
 
-    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
-  end
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    end
 
-  test "chrome: owner death closes the session's socket" do
-    session = start_owned_session(:chrome)
-    ref = Process.monitor(session.ws_pid)
+    test "#{driver}: owner death closes the session's socket" do
+      session = start_owned_session(unquote(driver))
+      ref = Process.monitor(session.ws_pid)
 
-    Process.exit(session_owner(), :kill)
+      Process.exit(session_owner(), :kill)
 
-    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    end
+
+    test "#{driver}: losing the socket stops the session, not its owner" do
+      session = start_owned_session(unquote(driver))
+      ref = Process.monitor(session.pid)
+
+      Process.exit(session.ws_pid, :kill)
+
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+      assert Process.alive?(session_owner())
+    end
   end
 
   # Starts a session from a throwaway process, so the test can kill

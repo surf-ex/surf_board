@@ -251,7 +251,7 @@ defmodule SurfBoard.Driver.ChromeBiDi do
 
   defp start_actor(socket_pid, session_struct, teardown_fun, owner) do
     config = %Actor.Config{
-      socket: {:remote, WebSocketClient, socket_pid},
+      socket: {WebSocketClient, socket_pid},
       load: :wake_once,
       wire: Wire,
       owns_socket?: true

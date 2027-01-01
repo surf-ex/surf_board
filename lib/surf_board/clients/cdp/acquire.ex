@@ -15,8 +15,8 @@ defmodule SurfBoard.Clients.CDP.Acquire do
   #     that context (which kills its targets) but leaves the shared
   #     WS itself alone.
   #   * `fresh_ws/2` — the connection is this session's own WebSocket,
-  #     already open, nothing else using it (Driver.Lightpanda's
-  #     `spawn_session/1`/`connect_session/2`). No BrowserContext step
+  #     already open, nothing else using it (every Driver.Lightpanda
+  #     entry point). No BrowserContext step
   #     — the whole connection is already scoped to one session;
   #     teardown just closes the WS (and, if `on_close` is given, runs
   #     it too — e.g. killing a spawned binary).
@@ -42,6 +42,7 @@ defmodule SurfBoard.Clients.CDP.Acquire do
           session_id: String.t(),
           browser_context_id: String.t() | nil,
           teardown_fun: (SurfBoard.Session.t() -> any),
+          owns_socket?: boolean(),
           driver_state: DriverState.t()
         }
 
@@ -69,6 +70,7 @@ defmodule SurfBoard.Clients.CDP.Acquire do
              session_id: session_id,
              browser_context_id: ctx_id,
              teardown_fun: teardown,
+             owns_socket?: false,
              driver_state: %{
                extra_driver_state
                | target_id: target_id,
@@ -119,6 +121,7 @@ defmodule SurfBoard.Clients.CDP.Acquire do
          session_id: session_id,
          browser_context_id: nil,
          teardown_fun: teardown,
+         owns_socket?: true,
          driver_state: %{extra_driver_state | target_id: target_id, flat_session_id?: true}
        }}
     end

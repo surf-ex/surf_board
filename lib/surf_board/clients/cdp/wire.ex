@@ -3,8 +3,7 @@ defmodule SurfBoard.Clients.CDP.Wire do
 
   # CDP wire-level event decoder used by `SurfBoard.Transport.Actor` for
   # every CDP-protocol session (Chrome CDP's shared-WS mode and
-  # Lightpanda's fused per-session mode both use it — same decoder,
-  # different socket-ownership mode underneath).
+  # Lightpanda's per-session sockets both use it).
   #
   # `handle_event/3` is a pure function over the actor's state map; the
   # actor wraps the return value in `{:noreply, state}`.

@@ -15,7 +15,7 @@ defmodule SurfBoard.Driver.Lightpanda do
   #
   #   * `start_link/1` — launches and owns a local Lightpanda process
   #     that every `start_session/2` call against it multiplexes over
-  #     (fresh WS per session, fused actor, no extra hop — Lightpanda
+  #     (fresh WS per session — Lightpanda
   #     accepts many WS to one binary, so nothing is cached; the
   #     shared binary's ws_url is looked up fresh every call):
   #
@@ -46,6 +46,7 @@ defmodule SurfBoard.Driver.Lightpanda do
   alias SurfBoard.Driver.Spec
   alias SurfBoard.Clients.Frames
   alias SurfBoard.Launcher.{Metadata, UserAgent}
+  alias SurfBoard.Transport.WebSocket
   alias SurfBoard.Clients.Windows
 
   @base_user_agent "Lightpanda/1.0"
@@ -276,8 +277,7 @@ defmodule SurfBoard.Driver.Lightpanda do
   which needs the atom you passed to `start_link(name: ...)`, not a
   pid).
 
-  One actor per session, owning its own raw WS directly against the
-  shared binary — no separate WebSocket process, no caching
+  One WebSocket per session against the shared binary, no caching
   (Lightpanda accepts many WS to one binary, so every call resolves
   ws_url fresh).
   """
@@ -292,7 +292,7 @@ defmodule SurfBoard.Driver.Lightpanda do
       _pid ->
         # credo:disable-for-next-line Credo.Check.Refactor.Apply
         ws_url = apply(@lightpanda_server, :ws_url, [server_name])
-        start_session_fused(ws_url, opts)
+        start_session_acquired(ws_url, nil, opts)
     end
   end
 
@@ -303,51 +303,6 @@ defmodule SurfBoard.Driver.Lightpanda do
   @spec start_session(keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
   def start_session(opts) when is_list(opts) do
     start_session(@default_name, opts)
-  end
-
-  defp start_session_fused(ws_url, opts) do
-    template = build_template(opts)
-    teardown_fun = fn _ -> :ok end
-    owner = Keyword.get(opts, :owner, self())
-
-    actor_config = %SurfBoard.Transport.Actor.Config{
-      socket: {:fused, ws_url},
-      load: :buffer,
-      wire: SurfBoard.Clients.CDP.Wire
-    }
-
-    with {:ok, session} <-
-           SurfBoard.Transport.Actor.start_link(
-             config: actor_config,
-             init_fun: fn -> {:ok, template} end,
-             teardown_fun: teardown_fun,
-             owner: owner
-           ),
-         {:ok, %{"targetId" => target_id}} <-
-           CDPClient.cdp_send(session, "Target.createTarget", %{url: "about:blank"}),
-         {:ok, %{"sessionId" => session_id}} <-
-           CDPClient.cdp_send(session, "Target.attachToTarget", %{
-             targetId: target_id,
-             flatten: true
-           }) do
-      session = update_session_for_target(session, session_id, target_id)
-
-      :ok = CDPClient.enable_page_lifecycle_events(session)
-      :ok = CDPClient.install_bootstrap(session)
-      :ok = CDPClient.enable_frame_tracking(session)
-
-      post_start(session, opts)
-    end
-  end
-
-  defp update_session_for_target(%SurfBoard.Session{} = session, session_id, target_id) do
-    GenServer.call(session.pid, {:update_browsing_context, session_id, target_id})
-
-    %{
-      session
-      | browsing_context: session_id,
-        driver_state: %{session.driver_state | target_id: target_id}
-    }
   end
 
   # ----- Spawn a brand-new private Lightpanda binary per session -----
@@ -410,7 +365,7 @@ defmodule SurfBoard.Driver.Lightpanda do
     extra_driver_state = %SurfBoard.Transport.DriverState{server_pid: server_pid}
     on_close = if is_pid(server_pid), do: fn -> stop_server(server_pid) end
 
-    case CDPClient.connect_ws_linked(ws_url) do
+    case WebSocket.start(ws_url) do
       {:ok, ws_pid} ->
         case Acquire.fresh_ws(ws_pid, extra_driver_state, on_close) do
           {:ok, acquired} ->
@@ -419,8 +374,9 @@ defmodule SurfBoard.Driver.Lightpanda do
             end
 
           err ->
-            # Failed mid-bring-up: kill the spawned binary (if any) so
-            # we don't leak a Lightpanda process per failed session.
+            # Failed mid-bring-up: close the socket and kill the spawned
+            # binary (if any) so neither leaks per failed session.
+            CDPClient.close_ws(ws_pid)
             if is_pid(server_pid), do: stop_server(server_pid)
             err
         end

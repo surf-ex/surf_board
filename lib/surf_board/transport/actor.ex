@@ -14,26 +14,18 @@ defmodule SurfBoard.Transport.Actor do
   # each driver's start_session/1), covering the two axes that
   # actually vary:
   #
-  #   * `socket` — `{:fused, ws_url}` when this actor owns its own
-  #                `WireSocket` directly (no separate process, no extra
-  #                hop — Lightpanda's per-session model), or
-  #                `{:remote, module, pid}` when it routes commands
-  #                through an already-running socket-owner process
-  #                elsewhere (`SurfBoard.Transport.WebSocket` for CDP's shared-WS
-  #                and isolated-process models — genuinely serving many
-  #                sessions; `SurfBoard.Transport.WebSocketClient`
-  #                for BiDi — always 1:1 with its session, but still a
-  #                separate process since chromium-bidi's session comes
-  #                up via an HTTP handshake before any actor exists to
-  #                embed a socket into). Both remote owners implement the
+  #   * `socket` — `{module, pid}`: the socket-owner process commands
+  #                route through. `SurfBoard.Transport.WebSocket` for
+  #                CDP (shared by many sessions on ChromeCDP, one per
+  #                session on Lightpanda); `SurfBoard.Transport.WebSocketClient`
+  #                for BiDi (one per session). Both implement the
   #                identical `cast_send/5` contract (fire the send,
   #                return a wire id, deliver the reply later via
   #                `{:v2_response, wire_id, result}` sent to the given
   #                owner pid; events arrive as `{:v2_event, method,
-  #                event}`) — `module` names which one this socket is, so
-  #                this actor's own dispatch is otherwise identical
-  #                either way. Cardinality (1:1 vs N:1) is a fact about
-  #                the remote owner, invisible here.
+  #                event}`), so this actor's dispatch is the same
+  #                either way. `owns_socket?` says whether the socket
+  #                serves only this session.
   #   * `load`   — `:buffer` (CDP's `Page.lifecycleEvent`, which can
   #                fire more than once and persists until consumed) vs.
   #                `:wake_once` (BiDi's `browsingContext.load`, one-shot
@@ -62,9 +54,8 @@ defmodule SurfBoard.Transport.Actor do
   # was dead code; deleted along with the config key.
 
   use GenServer
-  require Logger
 
-  alias SurfBoard.Transport.{Common, WireSocket}
+  alias SurfBoard.Transport.Common
 
   defmodule Config do
     @moduledoc false
@@ -72,7 +63,7 @@ defmodule SurfBoard.Transport.Actor do
     @enforce_keys [:socket, :load, :wire]
     defstruct [:socket, :load, :wire, owns_socket?: false]
 
-    @type socket :: {:fused, ws_url :: String.t()} | {:remote, module(), pid()}
+    @type socket :: {module(), pid()}
 
     @type t :: %__MODULE__{
             socket: socket(),
@@ -81,9 +72,9 @@ defmodule SurfBoard.Transport.Actor do
             # protocol — SurfBoard.Clients.CDP.Wire or
             # SurfBoard.Clients.BiDi.Wire.
             wire: module(),
-            # `:remote` only: the socket process serves just this
-            # session, so the actor links to it and closes it on
-            # terminate. False for a socket shared across sessions.
+            # The socket process serves just this session, so the actor
+            # links to it and closes it on terminate. False for a
+            # socket shared across sessions.
             owns_socket?: boolean()
           }
   end
@@ -91,12 +82,8 @@ defmodule SurfBoard.Transport.Actor do
   defstruct [
     :config,
     # ----- Socket state -----
-    # `{:fused, wire_socket}` mode only — the WireSocket.t() this actor
-    # owns directly. nil in `:remote` mode (commands route through
-    # config.socket's pid instead).
-    :wire_socket,
-    # `{:remote, pid}` mode only — monitor ref on the socket-owner
-    # process, so this actor stops cleanly if it dies.
+    # Monitor ref on the socket-owner process, so this actor stops
+    # cleanly if it dies.
     :socket_ref,
     # ----- Per-session state -----
     :session,
@@ -182,19 +169,7 @@ defmodule SurfBoard.Transport.Actor do
   # ----- GenServer init -----
 
   @impl true
-  def init({%Config{socket: {:fused, ws_url}} = config, init_fun, teardown_fun, owner}) do
-    Process.flag(:trap_exit, true)
-    ref = Process.monitor(owner)
-
-    with {:ok, wire_socket} <- WireSocket.connect(ws_url),
-         {:ok, %SurfBoard.Session{} = session} <- init_fun.() do
-      finish_init(config, wire_socket, nil, session, ref, owner, teardown_fun)
-    else
-      {:error, reason} -> {:stop, {:init_failed, reason}}
-    end
-  end
-
-  def init({%Config{socket: {:remote, _mod, socket_pid}} = config, init_fun, teardown_fun, owner}) do
+  def init({%Config{socket: {_mod, socket_pid}} = config, init_fun, teardown_fun, owner}) do
     Process.flag(:trap_exit, true)
     ref = Process.monitor(owner)
     socket_ref = Process.monitor(socket_pid)
@@ -202,14 +177,14 @@ defmodule SurfBoard.Transport.Actor do
 
     case init_fun.() do
       {:ok, %SurfBoard.Session{} = session} ->
-        finish_init(config, nil, socket_ref, session, ref, owner, teardown_fun)
+        finish_init(config, socket_ref, session, ref, owner, teardown_fun)
 
       {:error, reason} ->
         {:stop, {:init_failed, reason}}
     end
   end
 
-  defp finish_init(config, wire_socket, socket_ref, session, owner_ref, owner, teardown_fun) do
+  defp finish_init(config, socket_ref, session, owner_ref, owner, teardown_fun) do
     session = %{session | pid: self()}
 
     try do
@@ -220,7 +195,6 @@ defmodule SurfBoard.Transport.Actor do
 
     state = %__MODULE__{
       config: config,
-      wire_socket: wire_socket,
       socket_ref: socket_ref,
       session: session,
       owner_ref: owner_ref,
@@ -286,7 +260,7 @@ defmodule SurfBoard.Transport.Actor do
   def handle_call(
         {:subscribe, event_method, routing_key},
         _from,
-        %{config: %{socket: {:remote, socket_mod, socket_pid}}} = state
+        %{config: %{socket: {socket_mod, socket_pid}}} = state
       ) do
     key = routing_key || state.session.browsing_context || :global
 
@@ -296,16 +270,6 @@ defmodule SurfBoard.Transport.Actor do
     catch
       :exit, _ -> {:reply, {:error, :session_closed}, state}
     end
-  end
-
-  def handle_call(
-        {:subscribe, _event_method, _routing_key},
-        _from,
-        %{config: %{socket: {:fused, _}}} = state
-      ) do
-    # No-op: a fused actor owns its socket and already processes every
-    # event that arrives on it directly.
-    {:reply, :ok, state}
   end
 
   def handle_call({:await_page_load, loader_id, name, timeout_ms, frame_id}, from, state) do
@@ -372,17 +336,11 @@ defmodule SurfBoard.Transport.Actor do
   # ----- Inbound: socket messages + timer messages -----
 
   @impl true
-  def handle_info(
-        {:v2_response, wire_id, result},
-        %{config: %{socket: {:remote, _mod, _pid}}} = state
-      ) do
+  def handle_info({:v2_response, wire_id, result}, state) do
     {:noreply, deliver_response(wire_id, result, state)}
   end
 
-  def handle_info(
-        {:v2_event, method, event},
-        %{config: %{socket: {:remote, _mod, _pid}, wire: wire_mod}} = state
-      ) do
+  def handle_info({:v2_event, method, event}, %{config: %{wire: wire_mod}} = state) do
     maybe_handle_target_crash(wire_mod.handle_event(state, method, event))
   end
 
@@ -398,10 +356,7 @@ defmodule SurfBoard.Transport.Actor do
     {:noreply, Common.handle_find_timeout(state, query_id)}
   end
 
-  def handle_info(
-        {:DOWN, ref, :process, _pid, reason},
-        %{socket_ref: ref, config: %{socket: {:remote, _mod, _socket_pid}}} = state
-      ) do
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{socket_ref: ref} = state) do
     {:stop, {:socket_down, reason}, state}
   end
 
@@ -411,43 +366,14 @@ defmodule SurfBoard.Transport.Actor do
 
   def handle_info(
         {:EXIT, pid, reason},
-        %{config: %{socket: {:remote, _mod, pid}}} = state
+        %{config: %{socket: {_mod, pid}}} = state
       ) do
     {:stop, {:socket_exit, reason}, state}
-  end
-
-  # Socket traffic for a fused actor. Must come after the timer and
-  # owner-`:DOWN` clauses above, or it would swallow them.
-  def handle_info(message, %{config: %{socket: {:fused, _}}} = state) do
-    case WireSocket.handle_message(state.wire_socket, message, state, wire_callbacks(state)) do
-      {:ok, state, wire_socket} ->
-        maybe_handle_target_crash(%{state | wire_socket: wire_socket})
-
-      {:error, reason, state, wire_socket} ->
-        Logger.debug(
-          "Transport.Actor transport error pid=#{inspect(self())} reason=#{inspect(reason)}"
-        )
-
-        state = notify_all_pending(%{state | wire_socket: wire_socket}, {:error, :session_closed})
-        {:stop, {:transport_error, reason}, state}
-
-      :unknown ->
-        {:noreply, state}
-    end
   end
 
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
 
   def handle_info(_msg, state), do: {:noreply, state}
-
-  # ----- WireSocket callbacks (:fused mode only) -----
-
-  defp wire_callbacks(%{config: %{wire: wire_mod}}) do
-    %{
-      on_reply: &deliver_response/3,
-      on_event: fn method, event, state -> wire_mod.handle_event(state, method, event) end
-    }
-  end
 
   defp deliver_response(id, result, state) do
     case Map.pop(state.pending_calls, id) do
@@ -464,15 +390,9 @@ defmodule SurfBoard.Transport.Actor do
   # ----- Termination -----
 
   @impl true
-  def terminate(_reason, %{config: %{socket: {:fused, _}}, wire_socket: wire_socket} = state)
-      when not is_nil(wire_socket) do
-    WireSocket.close(wire_socket)
-    finish_terminate(state)
-  end
-
   def terminate(
         _reason,
-        %{config: %{socket: {:remote, socket_mod, socket_pid}, owns_socket?: true}} = state
+        %{config: %{socket: {socket_mod, socket_pid}, owns_socket?: true}} = state
       ) do
     finish_terminate(state)
     socket_mod.close(socket_pid)
@@ -502,15 +422,8 @@ defmodule SurfBoard.Transport.Actor do
 
   # ----- Send helpers -----
 
-  defp send_inline(%{config: %{socket: {:fused, _}}} = state, method, params, opts) do
-    case WireSocket.send(state.wire_socket, method, params, opts) do
-      {:ok, wire_id, wire_socket} -> {:ok, wire_id, %{state | wire_socket: wire_socket}}
-      {:error, _id, reason, wire_socket} -> {:error, %{state | wire_socket: wire_socket}, reason}
-    end
-  end
-
   defp send_inline(
-         %{config: %{socket: {:remote, socket_mod, socket_pid}}} = state,
+         %{config: %{socket: {socket_mod, socket_pid}}} = state,
          method,
          params,
          opts
@@ -523,15 +436,8 @@ defmodule SurfBoard.Transport.Actor do
     end
   end
 
-  defp send_inline_cast(%{config: %{socket: {:fused, _}}} = state, method, params, opts) do
-    case WireSocket.send(state.wire_socket, method, params, opts) do
-      {:ok, _wire_id, wire_socket} -> {:ok, %{state | wire_socket: wire_socket}}
-      {:error, _id, reason, wire_socket} -> {:error, %{state | wire_socket: wire_socket}, reason}
-    end
-  end
-
   defp send_inline_cast(
-         %{config: %{socket: {:remote, socket_mod, socket_pid}}} = state,
+         %{config: %{socket: {socket_mod, socket_pid}}} = state,
          method,
          params,
          opts

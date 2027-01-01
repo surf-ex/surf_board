@@ -31,6 +31,8 @@ defmodule SurfBoard.Clients.CDP.SessionBringUp do
                         disposes this rather than closing the WS
     * `:teardown_fun` — 1-arity called from Session.terminate/2;
                         receives the session struct
+    * `:owns_socket?` — true when the WS serves only this session, so
+                        the actor closes it when it stops
     * `:driver_state` — becomes the session's `driver_state`
   """
   @type acquired :: %{
@@ -39,6 +41,7 @@ defmodule SurfBoard.Clients.CDP.SessionBringUp do
           session_id: String.t() | nil,
           browser_context_id: String.t() | nil,
           teardown_fun: (SurfBoard.Session.t() -> any),
+          owns_socket?: boolean(),
           driver_state: SurfBoard.Transport.DriverState.t()
         }
 
@@ -69,9 +72,10 @@ defmodule SurfBoard.Clients.CDP.SessionBringUp do
     }
 
     config = %Actor.Config{
-      socket: {:remote, SurfBoard.Transport.WebSocket, ws_pid},
+      socket: {SurfBoard.Transport.WebSocket, ws_pid},
       load: :buffer,
-      wire: Wire
+      wire: Wire,
+      owns_socket?: acquired.owns_socket?
     }
 
     case Actor.start_link(
