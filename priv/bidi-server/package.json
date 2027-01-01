@@ -8,10 +8,10 @@
     "start": "node run.mjs"
   },
   "dependencies": {
-    "@puppeteer/browsers": "^2.0.0",
-    "chromium-bidi": "^15.0.0",
-    "debug": "^4.3.4",
-    "websocket": "^1.0.34",
-    "yargs": "^17.7.2"
+    "@puppeteer/browsers": "^3.3.3",
+    "chromium-bidi": "^17.0.2",
+    "debug": "^4.4.3",
+    "websocket": "^1.0.35",
+    "yargs": "^18.2.1"
   }
 }

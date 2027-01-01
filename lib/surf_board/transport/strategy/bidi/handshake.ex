@@ -9,7 +9,7 @@ defmodule SurfBoard.Transport.Strategy.BiDi.Handshake do
   # only when that WS connection is accepted.
   #
   # See: https://w3c.github.io/webdriver-bidi/#transport
-  #      priv/bidi-server/node_modules/chromium-bidi/lib/esm/bidiServer/WebSocketServer.js
+  #      priv/bidi-server/node_modules/chromium-bidi/out/Default/gen/src/bidiServer/WebSocketServer.js
 
   # Chrome runs headless by default — matches the legacy Chrome (BiDi)
   # driver and lets `mix test.chrome.bidi_v2` finish suites without
