@@ -23,7 +23,7 @@ defmodule SurfBoard do
       URL, or `SURF_BOARD_CHROME_URL`).
     * `SurfBoard.Driver.Firefox` — real Firefox over WebDriver BiDi.
       `start_link/1` spawns and owns a local Firefox. One session at a
-      time per instance for now.
+      time, so not for `async: true` tests.
     * `SurfBoard.Driver.Lightpanda` — a lightweight headless browser.
       `start_link/1` spawns and owns a shared local instance every
       session multiplexes over; `spawn_session/1` spawns a private
