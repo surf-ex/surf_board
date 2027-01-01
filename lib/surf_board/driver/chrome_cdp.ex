@@ -111,7 +111,7 @@ defmodule SurfBoard.Driver.ChromeCDP do
       config = %{resolve_ws_url: fn -> ChromeServer.ws_url(server_name) end}
 
       children = [
-        {ChromeServer, [name: server_name]},
+        {ChromeServer, [name: server_name] ++ Keyword.take(opts, [:args, :chrome_path])},
         Supervisor.child_spec(
           %{
             id: name,
