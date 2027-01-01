@@ -21,8 +21,7 @@ defmodule SurfBoard.Driver.Chrome.Server do
 
   # Time to wait for Chrome to emit its DevTools WebSocket URL. 30s (was
   # 15s) — a cold Chrome on a contended CI runner can take >15s to start,
-  # which surfaced as intermittent :startup_timeout failures. Matches the
-  # chromium-bidi server's startup budget.
+  # which surfaced as intermittent :startup_timeout failures.
   @startup_timeout 30_000
 
   def child_spec(opts) do

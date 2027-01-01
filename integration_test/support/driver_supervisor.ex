@@ -37,7 +37,7 @@ defmodule SurfBoard.Integration.DriverSupervisor do
         :ok
 
       # A driver whose default instance starts a fixed-named child
-      # (e.g. ChromeBiDi's chromium-bidi sidecar) reports a second
+      # (e.g. Firefox's server) reports a second
       # concurrent start attempt this way rather than as a flat
       # :already_started — see SurfBoard's old ensure_driver_started/1
       # for the same handling this mirrors.

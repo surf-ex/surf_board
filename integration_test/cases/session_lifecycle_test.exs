@@ -9,7 +9,7 @@ defmodule SurfBoard.Integration.SessionLifecycleTest do
   @moduletag :lightpanda
   @moduletag skip_test_session: true
 
-  for driver <- [:chrome_cdp, :chrome, :firefox, :lightpanda] do
+  for driver <- [:chrome_cdp, :firefox, :lightpanda] do
     @tag driver
     test "#{driver}: session stops when its owner process dies" do
       session = start_owned_session(unquote(driver))
@@ -21,36 +21,34 @@ defmodule SurfBoard.Integration.SessionLifecycleTest do
     end
   end
 
-  # These drivers give each session its own WebSocket, which must close
-  # with the session (on BiDi it also keeps a whole browser running).
-  for driver <- [:chrome, :lightpanda] do
-    test "#{driver}: end_session closes the session's socket" do
-      {:ok, session} = start_test_session(unquote(driver))
-      ref = Process.monitor(session.ws_pid)
+  # Lightpanda gives each session its own WebSocket, which must close
+  # with the session.
+  test "lightpanda: end_session closes the session's socket" do
+    {:ok, session} = start_test_session(:lightpanda)
+    ref = Process.monitor(session.ws_pid)
 
-      SurfBoard.end_session(session)
+    SurfBoard.end_session(session)
 
-      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
-    end
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+  end
 
-    test "#{driver}: owner death closes the session's socket" do
-      session = start_owned_session(unquote(driver))
-      ref = Process.monitor(session.ws_pid)
+  test "lightpanda: owner death closes the session's socket" do
+    session = start_owned_session(:lightpanda)
+    ref = Process.monitor(session.ws_pid)
 
-      Process.exit(session_owner(), :kill)
+    Process.exit(session_owner(), :kill)
 
-      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
-    end
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+  end
 
-    test "#{driver}: losing the socket stops the session, not its owner" do
-      session = start_owned_session(unquote(driver))
-      ref = Process.monitor(session.pid)
+  test "lightpanda: losing the socket stops the session, not its owner" do
+    session = start_owned_session(:lightpanda)
+    ref = Process.monitor(session.pid)
 
-      Process.exit(session.ws_pid, :kill)
+    Process.exit(session.ws_pid, :kill)
 
-      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
-      assert Process.alive?(session_owner())
-    end
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    assert Process.alive?(session_owner())
   end
 
   # Starts a session from a throwaway process, so the test can kill

@@ -30,22 +30,18 @@ defmodule SurfBoard.Installer do
   def paths_file, do: @paths_file
 
   @doc """
-  Installs Chrome for Testing into `.browsers/`, records `CHROME=` in
-  PATHS, and installs the chromium-bidi server's Node deps.
+  Installs Chrome for Testing into `.browsers/` and records `CHROME=` in
+  PATHS.
 
   `version` is a Chrome for Testing version string (e.g. `"147.0.7727"`)
   or `"stable"`.
   """
   def install_chrome(version \\ "stable") do
     load_app!()
-    ensure_npm!()
     File.mkdir_p!(@install_dir)
 
     chrome_path = resolve_or_download_chrome(version)
     merge_paths(%{"CHROME" => chrome_path})
-
-    Mix.shell().info("Installing chromium-bidi server Node deps...")
-    install_bidi_server_deps()
 
     Mix.shell().info("Using Chrome: #{chrome_path}")
     Mix.shell().info("Paths written to #{@paths_file}")
@@ -131,17 +127,19 @@ defmodule SurfBoard.Installer do
     path
   end
 
-  @doc "Installs every browser (Chrome + chromium-bidi deps, then Lightpanda)."
+  @doc "Installs every browser. `version` is Chrome's."
   def install_all(version \\ "stable") do
     chrome_path = install_chrome(version)
+    firefox_path = install_firefox()
     lightpanda_path = install_lightpanda()
 
     Mix.shell().info("")
     Mix.shell().info("Installed:")
     Mix.shell().info("  Chrome:     #{chrome_path}")
+    Mix.shell().info("  Firefox:    #{firefox_path}")
     if lightpanda_path, do: Mix.shell().info("  Lightpanda: #{lightpanda_path}")
 
-    {chrome_path, lightpanda_path}
+    :ok
   end
 
   # --- Lightpanda ---
@@ -250,7 +248,7 @@ defmodule SurfBoard.Installer do
   defp restore_env(app, key, nil), do: Application.delete_env(app, key)
   defp restore_env(app, key, value), do: Application.put_env(app, key, value)
 
-  # --- Chrome / chromium-bidi ---
+  # --- Chrome / Firefox ---
 
   defp install_browser(browser, version) do
     {output, 0} =
@@ -306,55 +304,6 @@ defmodule SurfBoard.Installer do
     end)
   end
 
-  defp install_bidi_server_deps do
-    bidi_dir = bidi_server_dir()
-
-    cond do
-      not File.dir?(bidi_dir) ->
-        Mix.raise("""
-        Could not find chromium-bidi server dir at #{bidi_dir}.
-
-        This usually means `surf_board` was loaded but its package files
-        weren't unpacked, or the task is being run from outside a Mix
-        project. Try `mix deps.get && mix deps.compile surf_board` first.
-        """)
-
-      File.dir?(Path.join(bidi_dir, "node_modules")) and
-          File.exists?(Path.join([bidi_dir, "node_modules", "chromium-bidi"])) ->
-        Mix.shell().info("  (cached — node_modules/ already present)")
-
-      true ->
-        case System.cmd("npm", ["install"],
-               cd: bidi_dir,
-               stderr_to_stdout: true,
-               into: IO.stream(:stdio, :line)
-             ) do
-          {_, 0} ->
-            :ok
-
-          {_, status} ->
-            Mix.raise("npm install in #{bidi_dir} failed with exit status #{status}")
-        end
-    end
-  end
-
-  # The chromium-bidi server lives in surf_board's `priv/bidi-server/`
-  # — when surf_board is a dependency we have to resolve through
-  # Application.app_dir/2, not the consumer's File.cwd!. Falls back to
-  # cwd-relative for in-tree development (where Mix.Project is surf_board
-  # itself).
-  defp bidi_server_dir do
-    # Application.app_dir/2 returns a path string (and raises ArgumentError
-    # if :surf_board isn't loaded — caught below). Use it when it points at a
-    # real dir, otherwise fall back to cwd-relative for in-tree dev.
-    path = Application.app_dir(:surf_board, "priv/bidi-server")
-    if File.dir?(path), do: path, else: cwd_bidi_server_dir()
-  rescue
-    ArgumentError -> cwd_bidi_server_dir()
-  end
-
-  defp cwd_bidi_server_dir, do: Path.join(File.cwd!(), "priv/bidi-server")
-
   # --- PATHS manifest ---
 
   # Merges the given key/value entries into `.browsers/PATHS`, preserving
@@ -391,10 +340,8 @@ defmodule SurfBoard.Installer do
 
   # --- Prerequisites ---
 
-  # Application.app_dir/2 (used to find priv/bidi-server when surf_board
-  # is loaded as a dep) requires the app to be loaded. Mix usually does
-  # this, but when an install task is the first thing invoked in a
-  # consumer project we may need to force it.
+  # When an install task is the first thing invoked in a consumer
+  # project, the app may not be loaded yet.
   defp load_app!, do: Application.load(:surf_board)
 
   defp ensure_npx! do
@@ -405,15 +352,6 @@ defmodule SurfBoard.Installer do
       Alternatively, set the path manually:
         SURF_BOARD_CHROME_PATH=/path/to/chrome
         SURF_BOARD_FIREFOX_PATH=/path/to/firefox
-      """)
-    end
-  end
-
-  defp ensure_npm! do
-    unless System.find_executable("npm") do
-      Mix.raise("""
-      `npm` not found. Install Node.js to use `mix surf_board.install`.
-      The chromium-bidi server runs as a small Node process.
       """)
     end
   end

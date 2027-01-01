@@ -14,15 +14,13 @@ defmodule SurfBoard do
 
   ## Starting a session
 
-  There's no central dispatcher — one driver module per browser
-  and protocol, each a self-contained OTP module:
+  There's no central dispatcher — one driver module per browser,
+  each a self-contained OTP module:
 
     * `SurfBoard.Driver.ChromeCDP` — real Chrome/Chromium via the
       DevTools Protocol. `start_link/1` spawns and owns a local Chrome
       process; `connect/1` connects to one you don't manage (a `ws://`
       URL, or `SURF_BOARD_CHROME_URL`).
-    * `SurfBoard.Driver.ChromeBiDi` — real Chrome over WebDriver BiDi
-      (chromium-bidi sidecar).
     * `SurfBoard.Driver.Firefox` — real Firefox over WebDriver BiDi.
       `start_link/1` spawns and owns a local Firefox. One session at a
       time per instance for now.

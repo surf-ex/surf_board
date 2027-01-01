@@ -1,72 +1,54 @@
 defmodule SurfBoard.Clients.BiDi.ClientTest do
   use ExUnit.Case, async: false
 
-  alias SurfBoard.Driver.BiDi.Server, as: BidiServer
+  alias SurfBoard.Driver.Firefox
   alias SurfBoard.Clients.BiDi.Client, as: BiDiClient
 
   @moduletag :browser
 
   setup do
-    {:ok, server} = BidiServer.start_link([])
-    ws_url = BidiServer.ws_url(server)
-
-    base_url =
-      ws_url
-      |> URI.parse()
-      |> Map.put(:scheme, "http")
-      |> Map.put(:path, nil)
-      |> URI.to_string()
-
-    on_exit(fn ->
-      try do
-        if Process.alive?(server), do: GenServer.stop(server, :normal, 1_000)
-      catch
-        :exit, _ -> :ok
-      end
-    end)
-
-    {:ok, base_url: base_url}
+    start_supervised!({Firefox, name: __MODULE__.Firefox})
+    :ok
   end
 
-  defp start(base_url) do
-    SurfBoard.Driver.ChromeBiDi.start_session(bidi_url: base_url)
+  defp start() do
+    Firefox.start_session(__MODULE__.Firefox, [])
   end
 
   defp data_url(html), do: "data:text/html;charset=utf-8," <> URI.encode(html)
 
   describe "navigate/2" do
-    test "returns a navigation token for a fresh document", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "returns a navigation token for a fresh document" do
+      {:ok, session} = start()
       assert {:ok, %{loader_id: nav}} = BiDiClient.navigate(session, "about:blank")
       assert is_binary(nav)
     end
   end
 
   describe "visit/3" do
-    test "blocks until the page has loaded", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "blocks until the page has loaded" do
+      {:ok, session} = start()
       assert :ok = BiDiClient.visit(session, data_url("<title>v</title>visited"))
     end
   end
 
   describe "evaluate/2" do
-    test "returns simple expression value", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "returns simple expression value" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, "about:blank")
       assert {:ok, 4} = BiDiClient.evaluate(session, "2 + 2")
     end
 
-    test "returns string from a wrapped script with return", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "returns string from a wrapped script with return" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, "about:blank")
       assert {:ok, "hi"} = BiDiClient.evaluate(session, "return 'hi';", [])
     end
   end
 
   describe "find_elements/3" do
-    test "css query with explicit count returns the matching elements with sharedIds",
-         %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "css query with explicit count returns the matching elements with sharedIds" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, data_url("<div class='x'>a</div><div class='x'>b</div>"))
 
       query = SurfBoard.Query.css(".x", count: 2)
@@ -76,8 +58,8 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
       assert e1.handle != e2.handle
     end
 
-    test "no matches returns ok+empty after timeout", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "no matches returns ok+empty after timeout" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, data_url("<div>nothing here</div>"))
 
       query = SurfBoard.Query.css(".missing", count: 1)
@@ -86,16 +68,16 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
   end
 
   describe "text/2, attribute/3, displayed/2" do
-    test "text returns visible textContent (whitespace collapsed)", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "text returns visible textContent (whitespace collapsed)" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, data_url("<p id='p'>hi  there</p>"))
 
       [el] = find_one(session, "#p")
       assert {:ok, "hi there"} = BiDiClient.text(session, el)
     end
 
-    test "attribute returns named attr or nil", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "attribute returns named attr or nil" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, data_url("<a id='a' href='/x'>l</a>"))
 
       [el] = find_one(session, "#a")
@@ -103,8 +85,8 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
       assert {:ok, nil} = BiDiClient.attribute(session, el, "nope")
     end
 
-    test "displayed reports true for a visible element", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "displayed reports true for a visible element" do
+      {:ok, session} = start()
 
       :ok =
         BiDiClient.visit(
@@ -116,8 +98,8 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
       assert {:ok, true} = BiDiClient.displayed(session, v)
     end
 
-    test "displayed reports false for a hidden element", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "displayed reports false for a hidden element" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, data_url("<div id='h' style='display:none'>h</div>"))
 
       # Find the hidden element via visible: false filter so the bootstrap
@@ -135,8 +117,8 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
   end
 
   describe "click/2" do
-    test "click on a checkbox toggles checked + fires change", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "click on a checkbox toggles checked + fires change" do
+      {:ok, session} = start()
 
       :ok =
         BiDiClient.visit(
@@ -159,8 +141,8 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
   end
 
   describe "set_value/3 + clear/3" do
-    test "set_value populates a text input + fires input/change", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "set_value populates a text input + fires input/change" do
+      {:ok, session} = start()
 
       :ok =
         BiDiClient.visit(
@@ -183,8 +165,8 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
       assert {:ok, ["input", "change"]} = BiDiClient.evaluate(session, "window.__events")
     end
 
-    test "clear silent (default) wipes value without firing events", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "clear silent (default) wipes value without firing events" do
+      {:ok, session} = start()
 
       :ok =
         BiDiClient.visit(
@@ -208,8 +190,8 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
   end
 
   describe "send_keys/3 (text-only)" do
-    test "appends text and fires input/change", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "appends text and fires input/change" do
+      {:ok, session} = start()
 
       :ok =
         BiDiClient.visit(
@@ -235,16 +217,16 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
   end
 
   describe "page_source/1, current_path/1" do
-    test "page_source returns outer HTML of document element", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "page_source returns outer HTML of document element" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, data_url("<html><body><p id='x'>hi</p></body></html>"))
 
       assert {:ok, html} = BiDiClient.page_source(session)
       assert html =~ ~s{<p id="x">hi</p>}
     end
 
-    test "current_path returns the path component of the URL", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "current_path returns the path component of the URL" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, "about:blank")
       # data: URLs have an empty path, but about:blank gives a clean test
       assert {:ok, path} = BiDiClient.current_path(session)
@@ -253,15 +235,15 @@ defmodule SurfBoard.Clients.BiDi.ClientTest do
   end
 
   describe "current_url/1, page_title/1" do
-    test "current_url returns the navigated URL", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "current_url returns the navigated URL" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, "about:blank")
       assert {:ok, url} = BiDiClient.current_url(session)
       assert url == "about:blank"
     end
 
-    test "page_title returns document.title", %{base_url: base_url} do
-      {:ok, session} = start(base_url)
+    test "page_title returns document.title" do
+      {:ok, session} = start()
       :ok = BiDiClient.visit(session, data_url("<title>hello</title>body"))
       assert {:ok, "hello"} = BiDiClient.page_title(session)
     end

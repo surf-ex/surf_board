@@ -9,7 +9,7 @@ defmodule SurfBoard.Clients.Windows do
   #                       browser context; the focused target is the
   #                       session's own `browsing_context`/`target_id`,
   #                       mutated on the transport actor.
-  #   * `ChromeBiDi`    — uses BiDi `browsingContext.*`; the focused
+  #   * `Firefox`       — uses BiDi `browsingContext.*`; the focused
   #                       window is likewise the session's own
   #                       `browsing_context`, mutated on the transport
   #                       actor via the same `:update_browsing_context`

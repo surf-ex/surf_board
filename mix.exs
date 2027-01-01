@@ -15,7 +15,7 @@ defmodule SurfBoard.MixProject do
       start_permanent: Mix.env() == :prod,
       package: package(),
       description:
-        "Concurrent browser automation for Elixir — drive Chrome, Chromium, or Lightpanda " <>
+        "Concurrent browser automation for Elixir — drive Chrome, Firefox, or Lightpanda " <>
           "via CDP/BiDi. Extracted from Wallabidi's driving layer, itself a fork of Wallaby.",
       deps: deps(),
       docs: docs(),
@@ -62,9 +62,6 @@ defmodule SurfBoard.MixProject do
 
   defp package do
     [
-      # Don't ship priv/bidi-server/node_modules — consumers run `npm install`
-      # via `mix surf_board.install` after pulling the package. Including
-      # node_modules pushes the tarball past Hex's 8 MB limit.
       files: [
         "lib",
         "mix.exs",
@@ -78,10 +75,7 @@ defmodule SurfBoard.MixProject do
         # priv/surf_board.min.js is a build artifact (`mix surf_board.minify`)
         # not yet generated for this extraction — ship the readable source
         # only until that's run.
-        "priv/surf_board.js",
-        "priv/bidi-server/package.json",
-        "priv/bidi-server/package-lock.json",
-        "priv/bidi-server/run.mjs"
+        "priv/surf_board.js"
       ],
       maintainers: @maintainers,
       licenses: ["MIT"],

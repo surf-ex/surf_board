@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.SurfBoard.Install.Chrome do
   @moduledoc """
-  Installs Chrome for Testing and the chromium-bidi server's Node deps
-  into `.browsers/`, recording the binary path in `.browsers/PATHS`.
+  Installs Chrome for Testing into `.browsers/`, recording the binary
+  path in `.browsers/PATHS`.
 
   Leaves any existing `LIGHTPANDA=` entry in PATHS untouched.
 
@@ -12,11 +12,11 @@ defmodule Mix.Tasks.SurfBoard.Install.Chrome do
 
   ## Requirements
 
-  Requires `npx` and `npm` (Node.js).
+  Requires `npx` (Node.js) for the download only.
   """
   use Mix.Task
 
-  @shortdoc "Install Chrome for Testing + chromium-bidi Node deps"
+  @shortdoc "Install Chrome for Testing"
 
   @impl true
   def run(args) do

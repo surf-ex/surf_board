@@ -2,7 +2,7 @@ defmodule SurfBoard.Integration.ChromeCdpWindowsFramesTest do
   @moduledoc """
   Window and frame focus switching for Chrome over CDP. First test
   coverage for this functionality in the project (see
-  chrome_bidi_windows_frames_test.exs for the BiDi counterpart) — the
+  firefox_windows_frames_test.exs for the BiDi counterpart) — the
   process-dictionary-to-actor-state migration this covers had zero
   prior regression coverage on either driver.
   """

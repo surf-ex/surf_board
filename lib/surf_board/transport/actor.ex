@@ -50,7 +50,7 @@ defmodule SurfBoard.Transport.Actor do
   # could issue a real `session.subscribe` wire call whenever
   # `Transport.Protocol.subscribe/3` was invoked — but nothing ever
   # called that for a BiDi session (BiDi subscribes everything it needs
-  # once, upfront, during `Strategy.BiDi`'s own handshake). `:active`
+  # once, upfront, when the driver connects). `:active`
   # was dead code; deleted along with the config key.
 
   use GenServer

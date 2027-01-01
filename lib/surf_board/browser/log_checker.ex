@@ -10,7 +10,6 @@ defmodule SurfBoard.Browser.LogChecker do
   # was never a second implementation to dispatch between, so
   # parse_log/1 lives here directly instead of on a driver module.
 
-  @internal_log_patterns ["Launching Mapper instance"]
   @log_regex ~r/^(?<url>\S+) (?<line>\d+):(?<column>\d+) (?<message>.*)$/s
   @string_regex ~r/^"(?<string>.+)"$/
 
@@ -91,7 +90,7 @@ defmodule SurfBoard.Browser.LogChecker do
     params = event["params"] || %{}
     text = params["text"] || ""
 
-    if Enum.any?(@internal_log_patterns, &String.contains?(text, &1)) or page_notice?(params) do
+    if page_notice?(params) do
       :skip
     else
       level =

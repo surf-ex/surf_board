@@ -7,12 +7,12 @@ defmodule SurfBoard.PermissionsDispatchTest do
   # capability can't be gated by keying off `spec.wire_protocol` — it can't
   # tell the two drivers apart. grant_permissions has its own %Spec{}
   # dimension (spec.grant_permissions) specifically so Browser.ex CAN tell
-  # them apart — Lightpanda/ChromeBiDi leave it `nil` (raises
+  # them apart — Lightpanda/Firefox leave it `nil` (raises
   # DriverError.not_supported/2), ChromeCDP points it at the real
   # Clients.CDP.Permissions implementation.
 
   alias SurfBoard.Browser
-  alias SurfBoard.Driver.{ChromeBiDi, Lightpanda}
+  alias SurfBoard.Driver.{Firefox, Lightpanda}
   alias SurfBoard.Session
 
   describe "Lightpanda" do
@@ -25,9 +25,9 @@ defmodule SurfBoard.PermissionsDispatchTest do
     end
   end
 
-  describe "ChromeBiDi" do
+  describe "Firefox" do
     test "grant_permissions/2 raises SurfBoard.DriverError without touching the transport" do
-      session = %Session{spec_module: ChromeBiDi, spec: ChromeBiDi.spec()}
+      session = %Session{spec_module: Firefox, spec: Firefox.spec()}
 
       assert_raise SurfBoard.DriverError, ~r/grant_permissions\/2 is not supported/, fn ->
         Browser.grant_permissions(session, [:camera])

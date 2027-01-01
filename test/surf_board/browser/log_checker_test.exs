@@ -132,27 +132,6 @@ defmodule SurfBoard.LogCheckerTest do
       assert LogChecker.check_logs!(session, fn -> :ok end) == :ok
     end
 
-    test "filters out chromium-bidi mapper noise", %{io: io} do
-      session = make_session()
-
-      send(
-        self(),
-        {:v2_event, "log.entryAdded",
-         %{
-           "params" => %{
-             "level" => "info",
-             "type" => "console",
-             "text" => "Launching Mapper instance with selfTargetId: ABC123",
-             "source" => %{}
-           }
-         }}
-      )
-
-      LogChecker.check_logs!(session, fn -> :ok end)
-
-      assert printed(io) == ""
-    end
-
     test "processes multiple events in order", %{io: io} do
       session = make_session()
 

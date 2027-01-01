@@ -8,7 +8,7 @@ defmodule SurfBoard.Integration.ResourceLeaksTest do
   @moduletag :lightpanda
   @moduletag skip_test_session: true
 
-  for driver <- [:chrome_cdp, :chrome, :firefox, :lightpanda] do
+  for driver <- [:chrome_cdp, :firefox, :lightpanda] do
     @tag driver
     test "#{driver}: finds leave no page-side query entries" do
       {:ok, session} = start_test_session(unquote(driver))

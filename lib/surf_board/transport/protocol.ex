@@ -87,13 +87,8 @@ defmodule SurfBoard.Transport.Protocol do
   #
   # Lifecycle:
   #
-  #   * The actor is started by whichever `SurfBoard.Transport.Strategy`
-  #     the driver picked — `Transport.Strategy.SharedWS.start_session/1`,
-  #     `Transport.Strategy.IsolatedProcess.start_session/1`,
-  #     `Transport.Strategy.PerSession.start_session/1`, or
-  #     `Transport.Strategy.BiDi.start_session/1` — depending on which
-  #     driver is starting the session. Each ends with an actor pid
-  #     honoring this contract.
+  #   * The actor is started by the driver's own `start_session`
+  #     function, which ends with an actor pid honoring this contract.
   #   * The actor monitors its owner; if the owner dies, it stops
   #     itself and runs its teardown_fun.
   #   * `stop/1` triggers an orderly shutdown.
