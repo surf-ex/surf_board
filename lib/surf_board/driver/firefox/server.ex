@@ -11,6 +11,14 @@ defmodule SurfBoard.Driver.Firefox.Server do
   # Matches Chrome.Server: a cold browser on a busy CI runner is slow.
   @startup_timeout 30_000
 
+  # By default Firefox freezes a page you navigate away from, in case you
+  # go back. A script still waiting in it then never answers, so our call
+  # hangs until it times out. Destroying the page instead makes Firefox
+  # rerun the script in the new one.
+  @prefs """
+  user_pref("browser.sessionhistory.max_total_viewers", 0);
+  """
+
   defstruct [:port, :os_pid, :bidi_url, :profile_dir, buffer: "", waiting: []]
 
   def child_spec(opts) do
@@ -40,6 +48,7 @@ defmodule SurfBoard.Driver.Firefox.Server do
       )
 
     File.mkdir_p!(profile_dir)
+    File.write!(Path.join(profile_dir, "user.js"), @prefs)
 
     args =
       [

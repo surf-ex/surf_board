@@ -93,10 +93,10 @@ defmodule SurfBoard.LiveView.Aware do
       {:ok, _} ->
         :ok
 
-      # Chrome raises "Cannot find context with specified id" when we evaluate against a browsing context whose document was
-      # destroyed by a navigation mid-flight. Treat that as :page_navigated
-      # — the patch promise is gone with the old context, but we know
-      # navigation happened.
+      # Chrome raises "Cannot find context with specified id" when a
+      # navigation destroys the document mid-wait: the patch promise is
+      # gone, but we know navigation happened. (Firefox reruns the script
+      # in the new document instead, which gives "no-promise".)
       {:error, {_, msg}} when is_binary(msg) ->
         if msg =~ "Cannot find context", do: :page_navigated, else: :timeout
 

@@ -861,6 +861,10 @@ function transition(next) {
 }
 
 function notify(reason) {
+  // Firefox starts some navigations (cross-site ones, say) in a blank
+  // placeholder with no URL at all, then loads the real page. That one
+  // isn't the page anybody is waiting for.
+  if (location.href === '') return;
   send({
     type: 'page_ready',
     pageId: W.pageId,
