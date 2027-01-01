@@ -11,7 +11,7 @@
 //   HEADLESS=true|false    — passed through to chromium-bidi
 //   VERBOSE=true|false     — passed through to chromium-bidi for debug logging
 
-import {WebSocketServer, debugInfo} from 'chromium-bidi/bidiServer/WebSocketServer.js';
+import {WebSocketServer, debugInfo} from 'chromium-bidi/out/Default/gen/src/bidiServer/WebSocketServer.js';
 
 // Surface unhandled errors instead of dying silently. When chromium-bidi's
 // Mapper or one of its child Chrome connections throws an async error
