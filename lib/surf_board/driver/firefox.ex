@@ -15,9 +15,11 @@ defmodule SurfBoard.Driver.Firefox do
   # then refuses a new one. So a lost socket can't be reconnected: this
   # process stops, and `Supervised` restarts Firefox along with it.
   #
-  # One SurfBoard session at a time for now. Events aren't yet routed
-  # per user context, so a second concurrent session would see the
-  # first one's; `start_session/2` refuses it instead.
+  # One SurfBoard session at a time; `start_session/2` refuses a second.
+  # Only one window per Firefox has focus, and pages in the others get no
+  # focus, blur or change events, however they're clicked or typed into.
+  # Concurrent sessions need BiDi to emulate focus, as CDP does:
+  # https://github.com/w3c/webdriver-bidi/pull/1254
 
   use GenServer
 

@@ -58,8 +58,9 @@ that module, not a separate module or a runtime option:
   `start_link/1` spawns and owns a local Chrome process; `connect/1`
   connects to one you don't manage.
 - **`Driver.Firefox`** — real Firefox over WebDriver BiDi. `start_link/1`
-  spawns and owns a local Firefox. Early: an instance runs one session at a
-  time (`{:error, :session_in_use}` otherwise).
+  spawns and owns a local Firefox. It runs one session at a time
+  (`{:error, :session_in_use}` otherwise), so don't use it from `async: true`
+  tests: Firefox can't yet give several sessions keyboard focus at once.
 - **`Driver.Lightpanda`** — a lightweight headless browser, faster to start
   and run than Chrome. `start_link/1` spawns and owns a shared instance
   every session multiplexes over; `spawn_session/1` spawns a private
