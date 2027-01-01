@@ -58,6 +58,9 @@ that module, not a separate module or a runtime option:
   `start_link/1` spawns and owns a local Chrome process; `connect/1`
   connects to one you don't manage.
 - **`Driver.ChromeBiDi`** — real Chrome over WebDriver BiDi (chromium-bidi).
+- **`Driver.Firefox`** — real Firefox over WebDriver BiDi, no sidecar. Early:
+  an instance runs one session at a time (`{:error, :session_in_use}`
+  otherwise). Install it with `mix surf_board.install.firefox`.
 - **`Driver.Lightpanda`** — a lightweight headless browser, faster to start
   and run than Chrome. `start_link/1` spawns and owns a shared instance
   every session multiplexes over; `spawn_session/1` spawns a private
@@ -90,7 +93,8 @@ mix surf_board.install
 
 ```bash
 mix test                           # unit tests
-SURF_BOARD_INTEGRATION=1 mix test  # real Chrome (CDP + BiDi) and Lightpanda; run `mix surf_board.install` first
+SURF_BOARD_INTEGRATION=1 mix test  # real Chrome (CDP + BiDi) and Lightpanda; run `mix surf_board.install` first.
+                                   # Firefox too, after `mix surf_board.install.firefox`
 ```
 
 ## Status

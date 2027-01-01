@@ -50,7 +50,7 @@ defmodule SurfBoard.Clients.BiDi.Dialogs do
     WebSocketClient.subscribe(ws_pid, "browsingContext.userPromptOpened", ctx, self())
   end
 
-  defp await_event(%Session{}, timeout_ms) do
+  defp await_event(%Session{ws_pid: ws_pid, browsing_context: ctx}, timeout_ms) do
     receive do
       {:v2_event, "browsingContext.userPromptOpened", event} ->
         msg = get_in(event, ["params", "message"]) || ""
@@ -59,6 +59,8 @@ defmodule SurfBoard.Clients.BiDi.Dialogs do
     after
       timeout_ms -> {"", nil}
     end
+  after
+    WebSocketClient.unsubscribe(ws_pid, "browsingContext.userPromptOpened", ctx, self())
   end
 
   defp reply(%Session{ws_pid: ws_pid, browsing_context: ctx}, accept, effective_text) do

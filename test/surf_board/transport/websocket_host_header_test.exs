@@ -2,7 +2,7 @@ defmodule SurfBoard.WebSocketHostHeaderTest do
   use ExUnit.Case, async: false
 
   # Verifies that the WebSocket upgrade request sent by
-  # SurfBoard.Transport.WebSocket carries `Host: localhost`.
+  # SurfBoard.Transport.WebSocket carries `Host: localhost:<port>`.
   #
   # Chromium 148 tightened DevTools' host allowlist: the WS upgrade is
   # rejected with a 500 unless the Host header is `localhost` or an IP
@@ -18,7 +18,7 @@ defmodule SurfBoard.WebSocketHostHeaderTest do
     spawn_accept(listen_socket, self())
     ws_url = "ws://127.0.0.1:#{port}/devtools/browser/abc"
     assert {:error, {:upgrade_rejected, 500, _}} = WebSocket.start(ws_url)
-    assert_host_localhost!()
+    assert_host_localhost!(port)
   end
 
   test "Remote.BiDi.WebSocketClient upgrade carries Host: localhost" do
@@ -26,7 +26,7 @@ defmodule SurfBoard.WebSocketHostHeaderTest do
     spawn_accept(listen_socket, self())
     ws_url = "ws://127.0.0.1:#{port}/session/abc"
     assert {:error, {:upgrade_rejected, 500, _}} = WebSocketClient.start(ws_url)
-    assert_host_localhost!()
+    assert_host_localhost!(port)
   end
 
   defp spawn_accept(listen_socket, parent) do
@@ -47,10 +47,10 @@ defmodule SurfBoard.WebSocketHostHeaderTest do
     end)
   end
 
-  defp assert_host_localhost! do
+  defp assert_host_localhost!(port) do
     assert_receive {:headers, headers}, 2_000
     host = Map.get(headers, "host")
-    assert host == "localhost", "expected Host: localhost, got #{inspect(host)}"
+    assert host == "localhost:#{port}", "expected Host: localhost:#{port}, got #{inspect(host)}"
   end
 
   defp listen_loopback do

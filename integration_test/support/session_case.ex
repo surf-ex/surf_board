@@ -18,12 +18,13 @@ defmodule SurfBoard.Integration.SessionCase do
   @drivers %{
     chrome_cdp: SurfBoard.Driver.ChromeCDP,
     chrome: SurfBoard.Driver.ChromeBiDi,
+    firefox: SurfBoard.Driver.Firefox,
     lightpanda: SurfBoard.Driver.Lightpanda
   }
 
   @doc """
   Starts a test session against `driver` (an atom — `:chrome_cdp`,
-  `:chrome`, or `:lightpanda`) with the given opts.
+  `:chrome`, `:firefox`, or `:lightpanda`) with the given opts.
   """
   def start_test_session(driver, opts \\ []) do
     mod = Map.fetch!(@drivers, driver)

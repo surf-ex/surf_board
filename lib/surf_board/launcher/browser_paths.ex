@@ -10,6 +10,12 @@ defmodule SurfBoard.Launcher.BrowserPaths do
   3. `.browsers/PATHS` file (written by `mix surf_board.install`)
   4. System PATH
 
+  ## Firefox resolution order
+
+  1. `SURF_BOARD_FIREFOX_PATH` — local Firefox binary to launch
+  2. `.browsers/PATHS` file (written by `mix surf_board.install.firefox`)
+  3. System PATH
+
   ## Lightpanda resolution order
 
   1. `SURF_BOARD_LIGHTPANDA_PATH` — local Lightpanda binary to launch
@@ -110,6 +116,28 @@ defmodule SurfBoard.Launcher.BrowserPaths do
     case chrome() do
       {:path, path} -> {:ok, path}
       _ -> :error
+    end
+  end
+
+  @doc "Returns `{:ok, path}` for a local Firefox, or `:error`."
+  def firefox_path do
+    with :skip <- from_path("SURF_BOARD_FIREFOX_PATH"),
+         :skip <- from_paths_file("FIREFOX"),
+         :skip <- from_system(["firefox"]) do
+      :error
+    else
+      {:path, path} -> {:ok, path}
+    end
+  end
+
+  @doc "Returns the local Firefox binary path or raises."
+  def firefox_path! do
+    case firefox_path() do
+      {:ok, path} ->
+        path
+
+      :error ->
+        raise "Firefox not found. Run `mix surf_board.install.firefox` or set SURF_BOARD_FIREFOX_PATH."
     end
   end
 

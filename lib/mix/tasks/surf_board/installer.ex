@@ -87,6 +87,26 @@ defmodule SurfBoard.Installer do
   end
 
   @doc """
+  Installs Firefox into `.browsers/` and records `FIREFOX=` in PATHS.
+
+  `version` is anything `@puppeteer/browsers` accepts, e.g. `"stable"`
+  or `"stable_162.0.2"`.
+  """
+  def install_firefox(version \\ "stable") do
+    load_app!()
+    ensure_npx!()
+    File.mkdir_p!(@install_dir)
+
+    Mix.shell().info("Installing Firefox @ #{version}...")
+    path = install_browser("firefox", version)
+    merge_paths(%{"FIREFOX" => path})
+
+    Mix.shell().info("Using Firefox: #{path}")
+    Mix.shell().info("Paths written to #{@paths_file}")
+    path
+  end
+
+  @doc """
   Installs the Lightpanda binary into a version-stamped
   `.browsers/lightpanda/<target>-<release>/` dir (mirroring Chrome's
   layout so releases coexist) and records `LIGHTPANDA=` in PATHS.
@@ -344,7 +364,7 @@ defmodule SurfBoard.Installer do
     merged = Map.merge(read_paths(), updates)
 
     content =
-      ["CHROME", "LIGHTPANDA"]
+      ["CHROME", "FIREFOX", "LIGHTPANDA"]
       |> Enum.map(fn key -> {key, merged[key]} end)
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)
       |> Enum.map_join("", fn {key, value} -> "#{key}=#{value}\n" end)
@@ -384,6 +404,7 @@ defmodule SurfBoard.Installer do
 
       Alternatively, set the path manually:
         SURF_BOARD_CHROME_PATH=/path/to/chrome
+        SURF_BOARD_FIREFOX_PATH=/path/to/firefox
       """)
     end
   end

@@ -62,8 +62,8 @@ defmodule SurfBoard.Transport.WireSocket do
     # localhost." That bites docker-sibling topologies where the WS URL
     # targets a hostname like `chrome:9222`. /json/version discovery
     # already passes Host: localhost; mirror it here so both legs of
-    # the handshake match.
-    upgrade_headers = [{"host", "localhost"}]
+    # the handshake match. Firefox wants the port as well.
+    upgrade_headers = [{"host", "localhost:#{port}"}]
 
     with {:ok, conn} <- Mint.HTTP.connect(http_scheme, uri.host, port, mode: :passive),
          {:ok, conn, ref} <- Mint.WebSocket.upgrade(ws_scheme, conn, path, upgrade_headers),

@@ -43,7 +43,7 @@ defmodule SurfBoard.Driver.ChromeBiDi do
       Spec,
       Map.merge(BiDiClient.default_strategies(), %{
         wire_protocol: BiDiClient,
-        touch_scroll: &__MODULE__.touch_scroll_impl/3,
+        touch_scroll: &BiDiClient.touch_scroll/3,
         log_check_interactions?: true
       })
     )
@@ -400,22 +400,5 @@ defmodule SurfBoard.Driver.ChromeBiDi do
     # suite configured globally.
     session_opts = Keyword.take(opts, [:base_url, :max_wait_time])
     {:ok, %{session | session_opts: session_opts}}
-  end
-
-  # ----- Per-spec overrides -----
-
-  # touch_scroll uses BiDi's JS scrollBy workaround (touch pointer
-  # actions don't reliably trigger scroll in headless Chrome).
-  @doc false
-  def touch_scroll_impl(%SurfBoard.Element{} = element, x_offset, y_offset) do
-    case BiDiClient.call_on_element(
-           SurfBoard.Element.root_session(element),
-           element,
-           "function(dx, dy) { this.scrollIntoView(); window.scrollBy(dx, dy); return null; }",
-           [x_offset, y_offset]
-         ) do
-      {:ok, _} -> {:ok, nil}
-      err -> err
-    end
   end
 end
