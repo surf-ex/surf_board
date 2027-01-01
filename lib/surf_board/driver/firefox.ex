@@ -3,28 +3,30 @@ defmodule SurfBoard.Driver.Firefox do
 
   # Firefox over WebDriver BiDi, spoken to directly.
   #
-  #   {:ok, _sup} = Driver.Firefox.start_link(name: MyApp.TestFirefox)
+  #   {:ok, _sup} = Driver.Firefox.start_link(name: MyApp.TestFirefox, instances: 4)
   #   {:ok, session} = Driver.Firefox.start_session(MyApp.TestFirefox, [])
   #
-  # Firefox allows one BiDi session per process, so an instance holds
-  # one socket (this GenServer's) for its whole life, and each
-  # SurfBoard session gets its own *user context*: Firefox's equivalent
-  # of Chrome's BrowserContext, with separate cookies and storage.
+  # Each Firefox runs one session at a time, so `:instances` is how many
+  # sessions can run at once. They can't share one: only one window per
+  # Firefox has focus, and pages in the others get no focus, blur or
+  # change events, however they're clicked or typed into. (Chrome
+  # emulates focus for every page; BiDi has no command for that yet.)
   #
-  # Firefox also keeps a BiDi session open after its socket drops, and
-  # then refuses a new one. So a lost socket can't be reconnected: this
-  # process stops, and `Supervised` restarts Firefox along with it.
+  #   Supervised (rest_for_one)
+  #   ├── Pool                  lends instances to sessions
+  #   └── Instances (one_for_one)
+  #       └── × :instances (one_for_all)
+  #           ├── Server        the Firefox process
+  #           └── Instance      its one BiDi socket
   #
-  # One SurfBoard session at a time for now. Events aren't yet routed
-  # per user context, so a second concurrent session would see the
-  # first one's; `start_session/2` refuses it instead.
-
-  use GenServer
+  # Firefoxes are kept running between sessions. Each session gets its
+  # own *user context*: Firefox's equivalent of Chrome's BrowserContext,
+  # with separate cookies and storage.
 
   alias SurfBoard.Clients.BiDi.Client, as: BiDiClient
   alias SurfBoard.Clients.BiDi.Wire
   alias SurfBoard.DependencyError
-  alias SurfBoard.Driver.Firefox.Server
+  alias SurfBoard.Driver.Firefox.{Instance, Pool}
   alias SurfBoard.Driver.Spec
   alias SurfBoard.Launcher.{BrowserPaths, Metadata, UserAgent}
   alias SurfBoard.Transport.{Actor, DriverState, Protocol, WebSocketClient}
@@ -35,28 +37,35 @@ defmodule SurfBoard.Driver.Firefox do
 
     alias SurfBoard.Driver.Firefox
 
-    def start_link({name, opts}) do
+    def start_link(name, opts) do
       Supervisor.start_link(__MODULE__, {name, opts}, name: Firefox.supervisor_name(name))
     end
 
     @impl Supervisor
     def init({name, opts}) do
-      server = Firefox.server_name(name)
+      instances =
+        for n <- 1..Keyword.fetch!(opts, :instances) do
+          {Firefox.Instance, {name, Firefox.server_name(name, n), opts}}
+        end
 
       children = [
-        {Firefox.Server, [name: server] ++ Keyword.take(opts, [:args, :firefox_path])},
-        %{id: name, start: {Firefox, :start_worker, [name, server]}}
+        {Firefox.Pool, {name, Keyword.fetch!(opts, :pool_timeout)}},
+        %{
+          id: :instances,
+          type: :supervisor,
+          start: {Supervisor, :start_link, [instances, [strategy: :one_for_one]]}
+        }
       ]
 
-      # Neither Firefox nor its BiDi session is any use without the other.
-      Supervisor.init(children, strategy: :one_for_all)
+      # Instances announce themselves to the pool as they start, so a new
+      # pool needs new instances.
+      Supervisor.init(children, strategy: :rest_for_one)
     end
   end
 
   @default_name __MODULE__.Default
 
-  # Covers Firefox's own startup budget plus the connect.
-  @connect_timeout 35_000
+  @default_pool_timeout 30_000
 
   @actor_events [
     "browsingContext.load",
@@ -83,15 +92,30 @@ defmodule SurfBoard.Driver.Firefox do
   # ----- Starting Firefox -----
 
   @doc """
-  Launches and owns a local Firefox. Options:
+  Launches and owns one or more local Firefoxes. Options:
 
     * `:name` — defaults to the default instance, which `start_session/1` uses
+    * `:instances` — how many Firefoxes, and so how many sessions can run
+      at once. Defaults to 1; each takes about 750 MB of memory
+    * `:pool_timeout` — how long `start_session/2` waits, in ms, when all
+      of them are busy. Defaults to #{@default_pool_timeout}
     * `:args` — extra command-line arguments
     * `:firefox_path` — defaults to `SurfBoard.Launcher.BrowserPaths`' lookup
   """
   @spec start_link(keyword) :: Supervisor.on_start()
   def start_link(opts) do
-    Supervised.start_link({Keyword.get(opts, :name, @default_name), opts})
+    opts =
+      opts
+      |> Keyword.put_new(:instances, 1)
+      |> Keyword.put_new(:pool_timeout, @default_pool_timeout)
+      |> Keyword.put(:events, [@log_event | @actor_events])
+
+    unless is_integer(opts[:instances]) and opts[:instances] > 0 do
+      raise ArgumentError,
+            ":instances must be a positive integer, got: #{inspect(opts[:instances])}"
+    end
+
+    Supervised.start_link(Keyword.get(opts, :name, @default_name), opts)
   end
 
   def child_spec(opts) do
@@ -127,7 +151,7 @@ defmodule SurfBoard.Driver.Firefox do
   @doc false
   def supervisor_name(name), do: Module.concat(name, Supervisor)
   @doc false
-  def server_name(name), do: Module.concat(name, Server)
+  def server_name(name, n), do: Module.concat(name, "Server#{n}")
 
   # ----- Sessions -----
 
@@ -136,21 +160,42 @@ defmodule SurfBoard.Driver.Firefox do
   def start_session(opts) when is_list(opts), do: start_session(@default_name, opts)
 
   @doc """
-  Starts a session against the instance registered as `name`. Returns
-  `{:error, :session_in_use}` while that instance has another session.
+  Starts a session against the Firefoxes registered as `name`. If all
+  of them have a session already, waits for one to end, and returns
+  `{:error, :no_free_firefox}` after `:pool_timeout`.
   """
   @spec start_session(GenServer.server(), keyword) ::
           {:ok, SurfBoard.Session.t()} | {:error, term}
   def start_session(name, opts) when is_list(opts) do
-    with {:ok, conn} <- GenServer.call(name, :checkout, @connect_timeout) do
+    with {:ok, instance, conn} <- checkout(name) do
       case open_session(conn.socket, opts) do
         {:ok, session} ->
-          :ok = GenServer.call(name, {:hand_over, session.pid})
+          :ok = Pool.hand_over(name, instance, session.pid)
           post_start(session, conn.user_agent, opts)
 
         err ->
-          GenServer.call(name, :checkin)
+          Pool.checkin(name, instance)
           err
+      end
+    end
+  end
+
+  # An instance can die between being lent and being used, for one when
+  # it lost its socket and the pool hasn't heard yet. Another will do.
+  defp checkout(name, retries \\ 1) do
+    with {:ok, instance} <- Pool.checkout(name) do
+      case Instance.connect(instance) do
+        {:ok, conn} ->
+          {:ok, instance, conn}
+
+        {:error, reason} ->
+          # Not checked in: it's no use to anyone else either. The pool
+          # drops it when it exits, and its supervisor replaces it.
+          Process.exit(instance, :kill)
+
+          if match?({:firefox_down, _}, reason) and retries > 0,
+            do: checkout(name, retries - 1),
+            else: {:error, reason}
       end
     end
   end
@@ -248,77 +293,4 @@ defmodule SurfBoard.Driver.Firefox do
   end
 
   defp command(socket, method, params), do: WebSocketClient.send_command(socket, method, params)
-
-  # ----- Connection owner -----
-
-  @doc false
-  def start_worker(name, server), do: GenServer.start_link(__MODULE__, server, name: name)
-
-  # `holder` is the {pid, monitor} using the connection: first the
-  # process starting a session, then that session's actor.
-  @impl GenServer
-  def init(server) do
-    Process.flag(:trap_exit, true)
-    {:ok, %{server: server, conn: nil, holder: nil}}
-  end
-
-  @impl GenServer
-  def handle_call(:checkout, {caller, _}, %{holder: holder} = state) do
-    if in_use?(holder) do
-      {:reply, {:error, :session_in_use}, state}
-    else
-      case ensure_connected(state) do
-        {:ok, state} -> {:reply, {:ok, state.conn}, hold(state, caller)}
-        # Firefox may be holding a BiDi session we can't get back to.
-        {:error, reason} -> {:stop, {:connect_failed, reason}, {:error, reason}, state}
-      end
-    end
-  end
-
-  def handle_call({:hand_over, pid}, _from, state), do: {:reply, :ok, hold(state, pid)}
-  def handle_call(:checkin, _from, state), do: {:reply, :ok, release(state)}
-
-  @impl GenServer
-  def handle_info({:DOWN, ref, :process, _, _}, %{holder: {_, ref}} = state) do
-    {:noreply, %{state | holder: nil}}
-  end
-
-  def handle_info({:EXIT, socket, reason}, %{conn: %{socket: socket}} = state) do
-    {:stop, {:socket_down, reason}, state}
-  end
-
-  def handle_info(_msg, state), do: {:noreply, state}
-
-  # Checked directly as well as by monitor: right after `end_session`
-  # the actor's :DOWN may not have reached us yet.
-  defp in_use?(nil), do: false
-  defp in_use?({pid, _ref}), do: Process.alive?(pid)
-
-  defp hold(state, pid), do: %{release(state) | holder: {pid, Process.monitor(pid)}}
-
-  defp release(%{holder: nil} = state), do: state
-
-  defp release(%{holder: {_, ref}} = state) do
-    Process.demonitor(ref, [:flush])
-    %{state | holder: nil}
-  end
-
-  defp ensure_connected(%{conn: nil} = state) do
-    url = Server.bidi_url(state.server) <> "/session"
-
-    with {:ok, socket} <- WebSocketClient.start_link(url),
-         {:ok, %{"capabilities" => capabilities}} <-
-           command(socket, "session.new", %{
-             "capabilities" => %{
-               # Leave dialogs open for the test to handle.
-               "alwaysMatch" => %{"unhandledPromptBehavior" => %{"default" => "ignore"}}
-             }
-           }),
-         {:ok, _} <-
-           command(socket, "session.subscribe", %{"events" => [@log_event | @actor_events]}) do
-      {:ok, %{state | conn: %{socket: socket, user_agent: capabilities["userAgent"]}}}
-    end
-  end
-
-  defp ensure_connected(state), do: {:ok, state}
 end

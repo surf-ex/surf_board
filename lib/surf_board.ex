@@ -22,8 +22,8 @@ defmodule SurfBoard do
       process; `connect/1` connects to one you don't manage (a `ws://`
       URL, or `SURF_BOARD_CHROME_URL`).
     * `SurfBoard.Driver.Firefox` — real Firefox over WebDriver BiDi.
-      `start_link/1` spawns and owns a local Firefox. One session at a
-      time per instance for now.
+      `start_link/1` spawns and owns a pool of local Firefoxes, each
+      running one session at a time; `:instances` sets how many.
     * `SurfBoard.Driver.Lightpanda` — a lightweight headless browser.
       `start_link/1` spawns and owns a shared local instance every
       session multiplexes over; `spawn_session/1` spawns a private

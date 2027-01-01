@@ -1,7 +1,7 @@
 defmodule SurfBoard.Integration.FirefoxTest do
   @moduledoc """
-  What's particular to `Driver.Firefox`: one shared Firefox, a user
-  context per session, and recovery when Firefox's socket is lost.
+  What's particular to `Driver.Firefox`: a pool of Firefoxes, a
+  user context per session, and recovery when Firefox's socket is lost.
   """
   use SurfBoard.Integration.SessionCase, async: false
 
@@ -43,13 +43,68 @@ defmodule SurfBoard.Integration.FirefoxTest do
     refute Enum.any?(contexts, &(&1["userContext"] == user_context))
   end
 
-  test "a second concurrent session is refused, and allowed once the first ends" do
-    {:ok, first} = Firefox.start_session([])
-    assert {:error, :session_in_use} = Firefox.start_session([])
+  describe "with several instances" do
+    test "concurrent sessions each get focus, blur and change events" do
+      start_supervised!({Firefox, name: Several, instances: 2})
 
+      logs =
+        1..6
+        |> Task.async_stream(
+          fn n ->
+            {:ok, session} = Firefox.start_session(Several, [])
+            visit(session, "/index.html")
+
+            execute_script(session, """
+            window.log = [];
+            const input = document.querySelector('#the-input');
+            for (const e of ['focus', 'change', 'blur'])
+              input.addEventListener(e, () => log.push(e));
+            return null;
+            """)
+
+            click(session, Query.css("#the-input"))
+            send_keys(session, ["visitor #{n}", :tab])
+            result = js(session, "return [log.join(' '), document.querySelector('#the-input').value];")
+            SurfBoard.end_session(session)
+            {n, result}
+          end,
+          max_concurrency: 6,
+          timeout: 40_000
+        )
+        |> Enum.map(fn {:ok, result} -> result end)
+
+      assert logs == for(n <- 1..6, do: {n, ["focus change blur", "visitor #{n}"]})
+    end
+
+    test "a session survives another instance's crash, and the crashed one comes back" do
+      start_supervised!({Firefox, name: Crashing, instances: 2})
+      {:ok, survivor} = Firefox.start_session(Crashing, [])
+      {:ok, victim} = Firefox.start_session(Crashing, [])
+      assert survivor.ws_pid != victim.ws_pid
+
+      actor = Process.monitor(victim.pid)
+      Process.exit(victim.ws_pid, :kill)
+      assert_receive {:DOWN, ^actor, :process, _, _}, 5_000
+
+      {:ok, replacement} = Firefox.start_session(Crashing, [])
+
+      for session <- [survivor, replacement] do
+        visit(session, "/index.html")
+        assert page_title(session) == "SurfBoard Fixture"
+      end
+    end
+  end
+
+  test "start_session waits for a free Firefox, up to :pool_timeout" do
+    start_supervised!({Firefox, name: Busy, pool_timeout: 1_000})
+    {:ok, first} = Firefox.start_session(Busy, [])
+    assert {:error, :no_free_firefox} = Firefox.start_session(Busy, [])
+
+    test = self()
+    second = Task.async(fn -> Firefox.start_session(Busy, owner: test) end)
+    refute Task.yield(second, 200)
     SurfBoard.end_session(first)
-
-    with_session([], fn session -> visit(session, "/index.html") end)
+    assert {:ok, {:ok, _session}} = Task.yield(second, 5_000)
   end
 
   test "ended sessions leave no subscribers on the socket" do
@@ -101,7 +156,7 @@ defmodule SurfBoard.Integration.FirefoxTest do
   test "losing the socket ends the session, then Firefox restarts for the next one" do
     {:ok, session} = start_test_session(:firefox)
     actor = Process.monitor(session.pid)
-    firefox = Process.whereis(Firefox.server_name(Firefox.default_name()))
+    firefox = Process.whereis(Firefox.server_name(Firefox.default_name(), 1))
 
     Process.exit(session.ws_pid, :kill)
     assert_receive {:DOWN, ^actor, :process, _, _}, 5_000
@@ -111,13 +166,13 @@ defmodule SurfBoard.Integration.FirefoxTest do
       assert page_title(session) == "SurfBoard Fixture"
     end)
 
-    assert Process.whereis(Firefox.server_name(Firefox.default_name())) != firefox
+    assert Process.whereis(Firefox.server_name(Firefox.default_name(), 1)) != firefox
   end
 
   test "stopping an instance removes its process and profile" do
     {:ok, sup} = Firefox.start_link(name: MyFirefox)
     {:ok, _session} = Firefox.start_session(MyFirefox, [])
-    %{os_pid: os_pid, profile_dir: dir} = :sys.get_state(Firefox.server_name(MyFirefox))
+    %{os_pid: os_pid, profile_dir: dir} = :sys.get_state(Firefox.server_name(MyFirefox, 1))
     assert File.dir?(dir)
     assert processes_using(dir) != []
 

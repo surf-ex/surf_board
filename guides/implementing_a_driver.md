@@ -81,8 +81,8 @@ entry points; `Driver.Lightpanda`'s three modes cache
 nothing and share one fresh-WS bring-up sequence that only differs in
 where the URL comes from and whether there's a process to kill on
 teardown; `Driver.Firefox` holds one socket for the life of its Firefox,
-because Firefox allows only one BiDi session, and restarts both
-together).
+because Firefox allows only one BiDi session, restarts both together,
+and runs a pool of such pairs, one session each).
 
 Underneath both, `SurfBoard.Transport.WireSocket` is shared low-level Mint
 WebSocket plumbing (connect, upgrade, encode/decode, frame dispatch) — it
@@ -272,9 +272,9 @@ a new connection mode for an existing vendor).
        # Whatever process(es) your connection needs — a Supervisor
        # wrapping them (see Driver.ChromeCDP's own `Supervised`
        # submodule and `start_worker/3` for the "I am a GenServer,
-       # here's my child spec" shape, or Driver.Firefox's
-       # for the "restart both together" shape), or a bare GenServer.start_link/3 if your
-       # driver itself is the process.
+       # here's my child spec" shape, or Driver.Firefox.Instance's
+       # for the "restart both together" shape), or a bare
+       # GenServer.start_link/3 if your driver itself is the process.
      end
 
      @doc """
