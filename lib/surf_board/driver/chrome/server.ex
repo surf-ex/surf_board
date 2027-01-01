@@ -52,7 +52,11 @@ defmodule SurfBoard.Driver.Chrome.Server do
       end)
 
     user_data_dir =
-      System.tmp_dir!() |> Path.join("surf_board_chrome_#{System.unique_integer([:positive])}")
+      Path.join(
+        System.tmp_dir!(),
+        # unique_integer alone repeats from one VM to the next.
+        "surf_board_chrome_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
 
     File.mkdir_p!(user_data_dir)
     args = chrome_args(user_data_dir, opts)
@@ -66,6 +70,7 @@ defmodule SurfBoard.Driver.Chrome.Server do
           :use_stdio,
           :stderr_to_stdout,
           :exit_status,
+          env: [{~c"SURF_BOARD_PROFILE_DIR", to_charlist(user_data_dir)}],
           args: [chrome_path | args]
         ]
       )
