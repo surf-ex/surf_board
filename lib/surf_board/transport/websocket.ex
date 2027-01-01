@@ -29,10 +29,9 @@ defmodule SurfBoard.Transport.WebSocket do
   #
   # The actual Mint-WebSocket connect/upgrade/encode/decode plumbing
   # lives in `SurfBoard.Transport.WireSocket`, shared with
-  # `SurfBoard.Transport.Actor`'s `{:fused, ws_url}` mode — this module
-  # supplies the "one socket, many sessions" policy on top of it: the
-  # subscriber table and the owner-pid-keyed pending map, used by
-  # `Transport.Actor`'s `{:shared, pid}` mode.
+  # `SurfBoard.Transport.WebSocketClient` — this module supplies the
+  # "one socket, many sessions" policy on top of it: the subscriber
+  # table and the owner-pid-keyed pending map.
 
   use GenServer
   require Logger
@@ -142,6 +141,8 @@ defmodule SurfBoard.Transport.WebSocket do
   @spec close(pid) :: :ok
   def close(ws_pid) do
     GenServer.call(ws_pid, :close)
+  catch
+    :exit, _ -> :ok
   end
 
   # ----- GenServer callbacks -----

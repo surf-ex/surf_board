@@ -77,10 +77,10 @@ reuse, it's just an extra hop or a false merge either way. Read
 actually looks like now — they're a genuinely useful reference for how
 different each vendor's real needs are (`Driver.ChromeCDP` caches one
 shared WebSocket in a GenServer parameterized identically by both its
-entry points; `Driver.Lightpanda`'s shared-instance mode caches
-nothing at all and re-resolves a URL per call, while its
-spawn/connect modes share a fresh-process-fresh-WS bring-up sequence
-that only differs in whether there's a process to kill on teardown;
+entry points; `Driver.Lightpanda`'s three modes cache
+nothing and share one fresh-WS bring-up sequence that only differs in
+where the URL comes from and whether there's a process to kill on
+teardown;
 `Driver.ChromeBiDi` caches nothing either and does one POST-then-WS
 per session).
 
@@ -363,23 +363,21 @@ a new connection mode for an existing vendor).
 
    ```elixir
    %Transport.Actor.Config{
-     socket: {:fused, ws_url} | {:remote, module, pid},
+     socket: {module, pid},
+     owns_socket?: boolean,
      load: :buffer | :wake_once,
      wire: YourProtocolWireModule
    }
    ```
 
-   * **`socket`** — `{:fused, ws_url}` if this session gets its own
-     socket and you want the actor to own the `WireSocket` connection
-     directly, no separate process, no extra hop (see
-     `Driver.Lightpanda`'s `start_session_fused/2`, the shared-instance
-     mode's bring-up). `{:remote, module, pid}` if the socket is (or
-     might be) shared with other sessions, or already started by
-     something else — pass the module and pid of a
-     `SurfBoard.Transport.WebSocket` or your protocol's equivalent
-     (`Driver.ChromeCDP`'s connection path, and
-     `Clients.CDP.SessionBringUp.start_session_from/3`, both use this
-     shape).
+   * **`socket`** — the module and pid of the process holding the
+     WebSocket: `SurfBoard.Transport.WebSocket` for CDP,
+     `SurfBoard.Transport.WebSocketClient` for BiDi, or your
+     protocol's equivalent.
+   * **`owns_socket?`** — `true` if that socket serves only this
+     session, so the actor closes it when the session ends
+     (`Driver.Lightpanda`, `Driver.ChromeBiDi`); `false` (the default)
+     if other sessions share it (`Driver.ChromeCDP`).
    * **`load`** — `:buffer` if your protocol's load-milestone event can
      fire more than once and should persist until consumed (CDP's
      `Page.lifecycleEvent`); `:wake_once` if it fires exactly once per
@@ -409,9 +407,8 @@ a new connection mode for an existing vendor).
        connection is already scoped to one session; teardown closes
        the WS and, if you pass `on_close`, runs that too (e.g. to kill
        a process the WS came from). Used by
-       `Driver.Lightpanda.spawn_session/1`/`connect_session/2` — the
-       *only* difference between those two call sites is whether
-       `on_close` is `nil`.
+       every `Driver.Lightpanda` entry point; only `spawn_session/1`
+       passes `on_close`.
 
    Both take an `extra_driver_state` (a `%DriverState{}` with whatever
    fields your vendor needs set — `Driver.ChromeCDP` passes

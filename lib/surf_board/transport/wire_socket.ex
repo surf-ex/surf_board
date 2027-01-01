@@ -2,16 +2,10 @@ defmodule SurfBoard.Transport.WireSocket do
   @moduledoc false
 
   # Generic Mint-WebSocket connect/upgrade/encode/decode plumbing, shared
-  # by `SurfBoard.Transport.WebSocket` (one socket, many sessions multiplexed by a
-  # subscriber table — used by `SurfBoard.Transport.Actor`'s
-  # `{:shared, pid}` mode) and `Transport.Actor`'s own `{:fused, ws_url}`
-  # mode (one socket per session, owned directly by the actor's own
-  # GenServer — no separate socket process).
+  # by `SurfBoard.Transport.WebSocket` (CDP) and
+  # `SurfBoard.Transport.WebSocketClient` (BiDi).
   #
-  # This is NOT a GenServer or a process of its own — both callers need
-  # the connection state to live inside their OWN struct/mailbox (that's
-  # the whole point of the `:fused` mode's single-mailbox design), so
-  # this module is a plain state-threading helper: it owns a
+  # This is NOT a GenServer or a process of its own: it owns a
   # `%__MODULE__{}` sub-struct embedded in the caller's state, and the
   # caller drives it from its own `init/1` and `handle_info/2`.
   #

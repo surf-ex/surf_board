@@ -159,18 +159,6 @@ defmodule SurfBoard.Clients.CDP.Client do
   end
 
   @doc """
-  Opens a WebSocket to `ws_url`, linked to the calling process — no
-  `Target.setDiscoverTargets` step, unlike `connect_ws/1`: this is for
-  a connection scoped to one session (no other session's target
-  detachment to listen for), where a crash of the caller should take
-  the connection down with it rather than leaking it.
-  """
-  @spec connect_ws_linked(String.t()) :: {:ok, pid} | {:error, term}
-  def connect_ws_linked(ws_url) when is_binary(ws_url) do
-    SurfBoard.Transport.WebSocket.start_link(ws_url)
-  end
-
-  @doc """
   Subscribes `subscriber` to console/exception events on `ws_pid` for
   `browsing_context` — what a driver's `post_start/2` forwards to a
   test caller's mailbox so `Browser.LogChecker.check_logs!` can drain
