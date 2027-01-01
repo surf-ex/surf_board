@@ -20,6 +20,7 @@ defmodule Mix.Tasks.SurfBoard.Install do
 
       mix surf_board.install.chrome       # Chrome for Testing + chromium-bidi deps
       mix surf_board.install.lightpanda   # Lightpanda only
+      mix surf_board.install.firefox      # Firefox only (not installed by default)
 
   The Lightpanda release is baked into the `lightpanda` dependency; bump
   the dep to upgrade it.

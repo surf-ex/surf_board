@@ -4,8 +4,8 @@ defmodule SurfBoard.Browser.LogChecker do
   # Drains buffered CDP/BiDi log events from the process mailbox and
   # parses them for JS error detection and console output.
   #
-  # Only ever runs when spec.log_check_interactions? is true (both
-  # Chrome drivers; Lightpanda doesn't reliably emit these events, so
+  # Only ever runs when spec.log_check_interactions? is true (Chrome
+  # and Firefox; Lightpanda doesn't reliably emit these events, so
   # it opts out entirely rather than needing its own parse_log — there
   # was never a second implementation to dispatch between, so
   # parse_log/1 lives here directly instead of on a driver module.
@@ -91,7 +91,7 @@ defmodule SurfBoard.Browser.LogChecker do
     params = event["params"] || %{}
     text = params["text"] || ""
 
-    if Enum.any?(@internal_log_patterns, &String.contains?(text, &1)) do
+    if Enum.any?(@internal_log_patterns, &String.contains?(text, &1)) or page_notice?(params) do
       :skip
     else
       level =
@@ -129,6 +129,16 @@ defmodule SurfBoard.Browser.LogChecker do
       }
     end
   end
+
+  # Firefox also logs notices about the page (an undeclared character
+  # encoding, say) as JavaScript errors. Unlike an exception they carry
+  # no stack trace; a syntax error has none either, but names itself.
+  defp page_notice?(%{"type" => "javascript", "stackTrace" => %{}}), do: false
+
+  defp page_notice?(%{"type" => "javascript", "text" => text}) when is_binary(text),
+    do: not (text =~ ~r/^(uncaught\b|\w*Error\b)/i)
+
+  defp page_notice?(_params), do: false
 
   # CDP Runtime.consoleAPICalled → same format as BiDi log entries
   defp translate_cdp_console(event) do

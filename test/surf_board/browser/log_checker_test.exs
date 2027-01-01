@@ -36,6 +36,28 @@ defmodule SurfBoard.LogCheckerTest do
   end
 
   describe "check_logs!/2" do
+    test "tells Firefox's page notices from uncaught errors, which it logs alike" do
+      entry = fn params ->
+        {:v2_event, "log.entryAdded",
+         %{"params" => Map.merge(%{"level" => "error", "type" => "javascript"}, params)}}
+      end
+
+      send(self(), entry.(%{"text" => "The character encoding of the document was not declared"}))
+      assert LogChecker.check_logs!(make_session(), fn -> :ok end) == :ok
+
+      for params <- [
+            %{"text" => "SyntaxError: unexpected token"},
+            %{"text" => "uncaught exception: oops"},
+            %{"text" => "anything", "stackTrace" => %{"callFrames" => []}}
+          ] do
+        send(self(), entry.(params))
+
+        assert_raise SurfBoard.JSError, fn ->
+          LogChecker.check_logs!(make_session(), fn -> :ok end)
+        end
+      end
+    end
+
     test "returns the value from the function" do
       session = make_session()
       result = LogChecker.check_logs!(session, fn -> {:ok, 42} end)

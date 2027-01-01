@@ -9,7 +9,8 @@ defmodule SurfBoard.Integration.SessionLifecycleTest do
   @moduletag :lightpanda
   @moduletag skip_test_session: true
 
-  for driver <- [:chrome_cdp, :chrome, :lightpanda] do
+  for driver <- [:chrome_cdp, :chrome, :firefox, :lightpanda] do
+    @tag driver
     test "#{driver}: session stops when its owner process dies" do
       session = start_owned_session(unquote(driver))
       ref = Process.monitor(session.pid)

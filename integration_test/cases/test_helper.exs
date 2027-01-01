@@ -14,4 +14,16 @@ Application.put_env(:surf_board, :base_url, SurfBoard.Integration.FixtureServer.
 :ok = SurfBoard.Integration.DriverSupervisor.start_default(SurfBoard.Driver.ChromeBiDi.default_child_spec())
 :ok = SurfBoard.Integration.DriverSupervisor.start_default(SurfBoard.Driver.Lightpanda.maybe_default_child_spec())
 
-ExUnit.start(exclude: [:pending])
+# Firefox isn't part of the default `mix surf_board.install` yet.
+exclude =
+  case SurfBoard.Driver.Firefox.validate() do
+    :ok ->
+      :ok = SurfBoard.Integration.DriverSupervisor.start_default(SurfBoard.Driver.Firefox.child_spec([]))
+      []
+
+    {:error, error} ->
+      IO.puts("Skipping the Firefox tests: #{Exception.message(error)}")
+      [:firefox]
+  end
+
+ExUnit.start(exclude: [:pending | exclude])

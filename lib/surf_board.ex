@@ -14,8 +14,8 @@ defmodule SurfBoard do
 
   ## Starting a session
 
-  There's no central dispatcher — three driver modules, one per
-  vendor, each a self-contained OTP module:
+  There's no central dispatcher — one driver module per browser
+  and protocol, each a self-contained OTP module:
 
     * `SurfBoard.Driver.ChromeCDP` — real Chrome/Chromium via the
       DevTools Protocol. `start_link/1` spawns and owns a local Chrome
@@ -23,6 +23,9 @@ defmodule SurfBoard do
       URL, or `SURF_BOARD_CHROME_URL`).
     * `SurfBoard.Driver.ChromeBiDi` — real Chrome over WebDriver BiDi
       (chromium-bidi sidecar).
+    * `SurfBoard.Driver.Firefox` — real Firefox over WebDriver BiDi.
+      `start_link/1` spawns and owns a local Firefox. One session at a
+      time per instance for now.
     * `SurfBoard.Driver.Lightpanda` — a lightweight headless browser.
       `start_link/1` spawns and owns a shared local instance every
       session multiplexes over; `spawn_session/1` spawns a private
@@ -81,7 +84,7 @@ defmodule SurfBoard do
   Every driver's `start_session/1` (or `/2` for the ones that take an
   explicit instance) accepts:
 
-    * `:user_agent` — replace this session's User-Agent. Chrome only; see
+    * `:user_agent` — replace this session's User-Agent. Not on Lightpanda; see
       below.
     * `:window_size` — `[width: w, height: h]`.
     * `:live_view_aware` — opt in to LiveView `phx-*` patch-classification
@@ -109,9 +112,9 @@ defmodule SurfBoard do
   {:ok, desktop} = SurfBoard.Driver.ChromeCDP.start_session([])
   ```
 
-  That option is Chrome-only. Lightpanda sets its User-Agent per process
-  rather than per session, so it can honour the config but not the option —
-  passing it there logs a warning. Lightpanda also accepts
+  Lightpanda sets its User-Agent per process rather than per session, so
+  it can honour the config but not that option — passing it there logs a
+  warning. Lightpanda also accepts
   `config :surf_board, lightpanda_user_agent_suffix: "MyScraper/1.0"`, which
   appends to `Lightpanda/X.Y` instead of replacing it.
 

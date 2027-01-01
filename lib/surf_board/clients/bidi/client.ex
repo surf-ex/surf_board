@@ -854,6 +854,23 @@ defmodule SurfBoard.Clients.BiDi.Client do
   @spec touch_up(Session.t() | Element.t()) :: {:ok, nil} | {:error, term}
   def touch_up(parent), do: perform(parent, Commands.touch_up_actions())
 
+  @doc """
+  Scrolls with JS `scrollBy`: touch pointer actions don't reliably
+  trigger scrolling in headless browsers.
+  """
+  @spec touch_scroll(Element.t(), number, number) :: {:ok, nil} | {:error, term}
+  def touch_scroll(%Element{} = element, x_offset, y_offset) do
+    case call_on_element(
+           Element.root_session(element),
+           element,
+           "function(dx, dy) { this.scrollIntoView(); window.scrollBy(dx, dy); return null; }",
+           [x_offset, y_offset]
+         ) do
+      {:ok, _} -> {:ok, nil}
+      err -> err
+    end
+  end
+
   @doc "Move the active touch point to absolute coordinates."
   @spec touch_move(Session.t() | Element.t(), number, number) :: {:ok, nil} | {:error, term}
   def touch_move(parent, x, y), do: perform(parent, Commands.touch_move_actions(x, y))
@@ -1121,20 +1138,26 @@ defmodule SurfBoard.Clients.BiDi.Client do
   # ----- Window / tab handles -----
 
   @doc """
-  List all top-level browsing contexts (BiDi's notion of windows /
-  tabs). Each returned context id is a "handle" that can be passed
+  List the session's top-level browsing contexts (BiDi's notion of
+  windows / tabs): only those in its user context, if it has its own. Each returned context id is a "handle" that can be passed
   to V2BiDiDriver.focus_window.
   """
   @spec window_handles(Session.t()) :: {:ok, [String.t()]} | {:error, term}
   def window_handles(%Session{} = session) do
     case Protocol.cdp_send(session, "browsingContext.getTree", %{}, []) do
       {:ok, %{"contexts" => contexts}} when is_list(contexts) ->
-        {:ok, Enum.map(contexts, & &1["context"])}
+        {:ok, for(c <- contexts, in_user_context?(session, c), do: c["context"])}
 
       err ->
         err
     end
   end
+
+  defp in_user_context?(%Session{driver_state: %{browser_context_id: id}}, context)
+       when is_binary(id),
+       do: context["userContext"] == id
+
+  defp in_user_context?(_session, _context), do: true
 
   @doc "Close a specific browsing context."
   @spec close_window(Session.t(), String.t()) :: :ok | {:error, term}
