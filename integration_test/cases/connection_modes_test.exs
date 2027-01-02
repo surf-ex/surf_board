@@ -54,7 +54,7 @@ defmodule SurfBoard.Integration.ConnectionModesTest do
     test "the shared socket dies with the driver" do
       {:ok, pid} = SurfBoard.Driver.ChromeCDP.connect(url: default_chrome_ws_url())
       Process.unlink(pid)
-      {:ok, ws_pid} = GenServer.call(pid, :get_ws_pid)
+      {:ok, {:shared, ws_pid}, _} = SurfBoard.Transport.Browser.connection(pid)
       ref = Process.monitor(ws_pid)
 
       Process.exit(pid, :kill)
@@ -66,7 +66,7 @@ defmodule SurfBoard.Integration.ConnectionModesTest do
       {:ok, pid} = SurfBoard.Driver.ChromeCDP.connect(url: default_chrome_ws_url())
 
       try do
-        {:ok, ws_pid} = GenServer.call(pid, :get_ws_pid)
+        {:ok, {:shared, ws_pid}, _} = SurfBoard.Transport.Browser.connection(pid)
         Process.exit(ws_pid, :kill)
 
         {:ok, session} = SurfBoard.Driver.ChromeCDP.start_session(pid, [])

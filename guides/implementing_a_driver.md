@@ -116,11 +116,10 @@ suite the same way the other two do.
   logic underneath. Does everything: acquires a connection, builds a
   `%SurfBoard.Session{}`, brings up the `Transport.Actor`, runs any
   post-connection setup (UA override, window size, log-event
-  subscription, ...), returns `{:ok, session} | {:error, term}`. Also
-  stash `:base_url`/`:max_wait_time` from opts onto
-  `session.session_opts` before returning — every driver does this
-  identically (see any driver's `post_start/2` for the exact two
-  lines).
+  subscription, ...), returns `{:ok, session} | {:error, term}`. The
+  template also carries `:base_url`/`:max_wait_time` from opts as
+  `session_opts` — every driver does this identically (see any driver's
+  `build_template/1`).
 * **`validate_<mode>/0`** (or bare `validate/0` if your driver has
   only one connection mode, like `Driver.Firefox`) — a plain
   function per mode (no callback contract to satisfy, and no single
@@ -181,8 +180,8 @@ has today):
   branch at all.
 * **It needs different things supervised (or nothing at all).**
   `Driver.ChromeCDP.start_link/1` supervises a Chrome process and a
-  worker holding a cached connection; `connect/1` supervises only the
-  worker (nothing to spawn); `Driver.Lightpanda.connect_session/2`
+  `Transport.Browser` holding the connection; `connect/1` starts only
+  the `Browser` (nothing to spawn); `Driver.Lightpanda.connect_session/2`
   supervises nothing at all (every session dials its own connection). A single `child_spec/1` that
   would need to sometimes return a two-child tree, sometimes one
   child, and sometimes `nil` depending on a runtime option is a sign
@@ -196,7 +195,7 @@ What genuinely *is* shared across your modes — the capability `Spec`,
 the session template, post-connection setup, and (where the
 connection-acquisition shape itself matches — see
 `Driver.ChromeCDP` and `Driver.Lightpanda`'s shared use of
-`SessionBringUp`) even parts of the acquisition sequence — should live
+`Clients.CDP.Session`) even parts of the acquisition sequence — should live
 once, in that one function or a private helper both modes call, not be
 duplicated per mode inside the same module. The earlier six-module
 split duplicated all of that across separate files instead; folding
@@ -264,12 +263,11 @@ a new connection mode for an existing vendor).
      """
      def start_link(opts) do
        name = Keyword.get(opts, :name, @default_name)
-       # Whatever process(es) your connection needs — a Supervisor
-       # wrapping them (see Driver.ChromeCDP's own `Supervised`
-       # submodule and `start_worker/3` for the "I am a GenServer,
-       # here's my child spec" shape, or Driver.Firefox's
-       # for the "restart both together" shape), or a bare GenServer.start_link/3 if your
-       # driver itself is the process.
+       # A Supervisor wrapping whatever launches your browser and a
+       # `SurfBoard.Transport.Browser` registered as `name` (see
+       # Driver.ChromeCDP's own `Supervised` submodule, or
+       # Driver.Firefox's for the "restart both together" shape).
+       # With nothing to launch, just the `Browser`.
      end
 
      @doc """
@@ -305,9 +303,8 @@ a new connection mode for an existing vendor).
 
      def start_session(opts \\ []) do
        # Build a %SurfBoard.Session{} template, bring up Transport.Actor
-       # (see step 3 below), which acquires what the session needs in the
-       # browser, run post-connection setup, stash session_opts, return
-       # {:ok, session}.
+       # (see step 4 below), which acquires what the session needs in the
+       # browser, run post-connection setup, return {:ok, session}.
        template = build_template(opts)
 
        # ... call Transport.Actor.start_link/1 ...
@@ -320,7 +317,8 @@ a new connection mode for an existing vendor).
          spec_module: __MODULE__,
          spec: spec(),
          live_view_aware?: Keyword.get(opts, :live_view_aware, false),
-         capabilities: Keyword.get(opts, :capabilities, %{})
+         capabilities: Keyword.get(opts, :capabilities, %{}),
+         session_opts: Keyword.take(opts, [:base_url, :max_wait_time])
          # ws_pid/browsing_context stay unset — your connection-handling
          # code fills those in as it comes up.
        }
@@ -329,9 +327,7 @@ a new connection mode for an existing vendor).
      defp post_start(session, opts) do
        # Whatever has to run after the connection comes up — UA
        # override, window size, log subscriptions, ...
-
-       session_opts = Keyword.take(opts, [:base_url, :max_wait_time])
-       {:ok, %{session | session_opts: session_opts}}
+       {:ok, session}
      end
 
      # No end_session/1 to write — every driver's was identical, so
@@ -344,7 +340,36 @@ a new connection mode for an existing vendor).
    behaviour; nothing dispatches on it today, but it's how a session records
    which vendor it's driving.
 
-3. **Bring up your connection via `SurfBoard.Transport.Actor`.** Every
+3. **Describe your browser to `SurfBoard.Transport.Browser`.** There's
+   one of these processes per running browser, and it's what the
+   browser's name refers to. It connects, keeps track of the open
+   sessions, and opens and closes each one's browser context, so that a
+   session whose process is killed still gets cleaned up:
+
+   ```elixir
+   Transport.Browser.start_link(
+     %Transport.Browser.Config{
+       driver: __MODULE__,
+       socket_mod: SurfBoard.Transport.WebSocket,
+       # {:ok, {:shared, linked_pid}, info} if sessions share a socket,
+       # {:ok, {:per_session, ws_url}, info} if each opens its own
+       connect: fn -> ... end,
+       # nil if a session's own socket isolates it
+       context: %{
+         open: {"Target.createBrowserContext", %{}},
+         close: "Target.disposeBrowserContext",
+         key: "browserContextId"
+       }
+     },
+     name
+   )
+   ```
+
+   `limit` and `on_lost` cover browsers that can't run sessions at once
+   or can't be reconnected to (see `Driver.Firefox`). Commands and events
+   don't go through this process, so sessions don't slow each other down.
+
+4. **Bring up your session via `SurfBoard.Transport.Actor`.** Every
    driver's session runs on the same actor — one generic GenServer
    speaking `SurfBoard.Transport.Protocol` (the message contract
    `SurfBoard.Clients.CDP.Client` / `SurfBoard.Clients.BiDi.Client`
@@ -357,19 +382,20 @@ a new connection mode for an existing vendor).
 
    ```elixir
    %Transport.Actor.Config{
-     socket: {module, {:shared, pid} | {:per_session, ws_url}},
+     connect_to: {:browser, name},
+     socket_mod: SurfBoard.Transport.WebSocket,
      load: :buffer | :wake_once,
      wire: YourProtocolWireModule
    }
    ```
 
-   * **`socket`** — who owns the WebSocket. `{:shared, pid}` if your
-     driver opens it and it outlives the session (`Driver.ChromeCDP`,
-     `Driver.Firefox`); `{:per_session, ws_url}` if the actor should
-     open one for just this session, and close it when the session ends
-     (`Driver.Lightpanda`). The module is `SurfBoard.Transport.WebSocket`
-     for CDP, `SurfBoard.Transport.WebSocketClient` for BiDi, or your
-     protocol's equivalent.
+   * **`connect_to`** — the `Transport.Browser` to join, which answers
+     with the socket to use. For a session that belongs to no `Browser`,
+     pass `{:url, ws_url}` instead
+     (`Driver.Lightpanda.connect_session/2`).
+   * **`socket_mod`** — `SurfBoard.Transport.WebSocket` for CDP,
+     `SurfBoard.Transport.WebSocketClient` for BiDi, or your protocol's
+     equivalent.
    * **`load`** — `:buffer` if your protocol's load-milestone event can
      fire more than once and should persist until consumed (CDP's
      `Page.lifecycleEvent`); `:wake_once` if it fires exactly once per
@@ -383,40 +409,28 @@ a new connection mode for an existing vendor).
      `SurfBoard.Clients.BiDi.Wire` today).
 
    Alongside the config, pass **`acquire`**: a function that takes the
-   socket's pid, creates what the session needs in the browser, and
-   returns `{:ok, session, teardown}`. It runs inside the actor, which
-   is already monitoring the session's owner, so nothing is left behind
-   if the owner dies partway. Don't create anything in the browser
-   before this point. If a later step fails, undo the earlier ones
-   before you return the error, because `teardown` only runs for a
-   session that started. `teardown` can be `nil` if closing the socket is
-   enough.
+   socket's pid and the session's browser context (or `nil`), creates
+   what else the session needs, and returns `{:ok, session, teardown}`. It
+   runs inside the actor, which is already monitoring the session's owner
+   and known to the `Browser`. Don't create anything in the browser before
+   this point. `teardown` is for what closing the context or the socket
+   won't undo, such as event subscriptions; it can be `nil`. It only runs
+   for a session that started and wasn't killed.
 
-   If your vendor speaks CDP, `SurfBoard.Clients.CDP.Acquire` has the two
-   shapes shared across vendors today:
-
-     * **`Acquire.shared_ws/1`** — for a `{:shared, pid}` socket: creates
-       a fresh BrowserContext, creates a Target inside it, attaches (flat
-       session); teardown disposes the context. Used by
-       `Driver.ChromeCDP`.
-     * **`Acquire.fresh_ws/1`** — for a `{:per_session, ws_url}` socket:
-       creates a Target, attaches. No BrowserContext and no teardown,
-       since closing the socket ends both. Used by `Driver.Lightpanda`.
-
-   Pass either one (or your own, if neither fits) to
-   `SurfBoard.Clients.CDP.SessionBringUp.start_session/4` rather than
-   writing your own bring-up sequence from scratch — it starts the
-   actor, folds the result into a session template, and runs the
-   standard page-lifecycle/bootstrap/frame-tracking init sequence.
+   If your vendor speaks CDP, call
+   `SurfBoard.Clients.CDP.Session.start/3` rather than writing your own
+   bring-up sequence — it starts the actor, opens a tab, folds the result into a session
+   template, and runs the standard page-lifecycle/bootstrap/frame-tracking
+   init sequence.
    `Transport.Common` (the shared find/load/page-ready/frame-stack
    state machine `Transport.Actor` runs on) needs no changes
    regardless; it operates purely on the actor's state fields, not on
    your config.
 
-4. **Reuse capability dimension modules where your vendor's behavior genuinely
+5. **Reuse capability dimension modules where your vendor's behavior genuinely
    matches an existing one — see [Capability dimensions](#capability-dimensions).**
 
-5. **Nothing to register.** There's no dispatch table to add your driver
+6. **Nothing to register.** There's no dispatch table to add your driver
    to — callers reference `SurfBoard.Driver.YourVendor` by module name
    directly. If your application (or test suite) wants config-driven
    driver selection (e.g. picking a driver from an env var), that
@@ -424,7 +438,7 @@ a new connection mode for an existing vendor).
    it — see `integration_test/support/session_case.ex`'s own small
    `@drivers` map for the pattern this project's test suite uses.
 
-6. **Test every connection mode you added, not just the one your test
+7. **Test every connection mode you added, not just the one your test
    suite defaults to.** The six-module split's untested modes are what
    let three of them drift from their siblings unnoticed (a stale
    error message, a comment describing a renamed message clause) — see

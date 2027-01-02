@@ -4,6 +4,8 @@ defmodule SurfBoard.Integration.ResourceLeaksTest do
   """
   use SurfBoard.Integration.SessionCase, async: false
 
+  alias SurfBoard.Transport.Browser
+
   @moduletag :chrome_cdp
   @moduletag :lightpanda
   @moduletag skip_test_session: true
@@ -29,7 +31,7 @@ defmodule SurfBoard.Integration.ResourceLeaksTest do
   end
 
   test "chrome_cdp: ended sessions leave nothing in the shared socket's subscriber table" do
-    {:ok, ws_pid} = GenServer.call(SurfBoard.Driver.ChromeCDP.default_name(), :get_ws_pid)
+    {:ok, {:shared, ws_pid}, _} = Browser.connection(SurfBoard.Driver.ChromeCDP.default_name())
 
     # Warm up once, so one-time global subscriptions are already in.
     {:ok, s} = start_test_session(:chrome_cdp)

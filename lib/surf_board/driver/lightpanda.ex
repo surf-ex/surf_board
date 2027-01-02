@@ -6,7 +6,8 @@ defmodule SurfBoard.Driver.Lightpanda do
   #   * `start_link/1` — launches and owns a local Lightpanda process
   #     that every `start_session/2` call against it shares. Each session
   #     opens its own WebSocket, because Lightpanda accepts many per
-  #     process, so nothing is cached: the ws_url is looked up every call.
+  #     process. A `Transport.Browser` keeps track of them, and looks
+  #     the ws_url up for each, in case Lightpanda has restarted.
   #
   #       {:ok, _sup} = Driver.Lightpanda.start_link(name: MyApp.TestLightpanda)
   #       {:ok, session} = Driver.Lightpanda.start_session(MyApp.TestLightpanda, [])
@@ -20,14 +21,14 @@ defmodule SurfBoard.Driver.Lightpanda do
   # Everything after "I have a ws_url" is the same for both.
 
   alias SurfBoard.DependencyError
-  alias SurfBoard.Clients.CDP.Acquire
   alias SurfBoard.Clients.CDP.Client, as: CDPClient
-  alias SurfBoard.Clients.CDP.SessionBringUp
+  alias SurfBoard.Clients.CDP.Session, as: CDPSession
   alias SurfBoard.Clients.Dialogs
   alias SurfBoard.Driver.Spec
   alias SurfBoard.Clients.Frames
   alias SurfBoard.Launcher.{Metadata, UserAgent}
   alias SurfBoard.Clients.Windows
+  alias SurfBoard.Transport.{Browser, WebSocket}
 
   @base_user_agent "Lightpanda/1.0"
 
@@ -58,11 +59,8 @@ defmodule SurfBoard.Driver.Lightpanda do
 
   defmodule Supervised do
     @moduledoc false
-    # Owns the shared Lightpanda binary (`Lightpanda.Server`) as its
-    # one child — session start needs no worker of its own here: this
-    # entry point caches no connection state (each session opens its
-    # own WS fresh, see `start_session/2`), so there's nothing for a
-    # second child to hold.
+    # Owns the shared Lightpanda binary (`Lightpanda.Server`), and the
+    # `Transport.Browser` that keeps track of its sessions.
     use Supervisor
 
     alias SurfBoard.Driver.Lightpanda
@@ -82,7 +80,12 @@ defmodule SurfBoard.Driver.Lightpanda do
         wrapper_script: Lightpanda.wrapper_script()
       ]
 
-      Supervisor.init([{Lightpanda.server_module(), server_opts}], strategy: :one_for_one)
+      children = [
+        {Lightpanda.server_module(), server_opts},
+        %{id: name, start: {Lightpanda, :start_browser, [name, server_name]}}
+      ]
+
+      Supervisor.init(children, strategy: :one_for_one)
     end
   end
 
@@ -134,6 +137,22 @@ defmodule SurfBoard.Driver.Lightpanda do
   def server_name(name), do: Module.concat(name, Server)
   @doc false
   def server_module, do: @lightpanda_server
+
+  # No contexts: each session is isolated by having its own socket.
+  @doc false
+  def start_browser(name, server_name) do
+    Browser.start_link(
+      %Browser.Config{
+        driver: __MODULE__,
+        socket_mod: WebSocket,
+        connect: fn ->
+          # credo:disable-for-next-line Credo.Check.Refactor.Apply
+          {:ok, {:per_session, apply(@lightpanda_server, :ws_url, [server_name])}, %{}}
+        end
+      },
+      name
+    )
+  end
 
   # Lightpanda's --cdp-max-connections defaults to 16, which gets hit
   # at mc=16 plus a few session-isolation tests creating extra sessions.
@@ -243,29 +262,16 @@ defmodule SurfBoard.Driver.Lightpanda do
   end
 
   @doc """
-  Starts a new session against `name` — the name a `start_link/1`
-  instance was registered under (not a pid: `server_name/1` derives
-  the underlying `Lightpanda.Server`'s own registered name from it,
-  which needs the atom you passed to `start_link(name: ...)`, not a
-  pid).
-
-  One WebSocket per session against the shared binary, no caching
-  (Lightpanda accepts many WS to one binary, so every call resolves
-  ws_url fresh).
+  Starts a new session against `browser` — the name a `start_link/1`
+  instance was registered under, or its `Transport.Browser`'s pid. Each
+  gets its own WebSocket to the shared binary.
   """
-  @spec start_session(atom, keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
-  def start_session(name, opts) when name != nil and is_list(opts) do
-    server_name = server_name(name)
-
-    case Process.whereis(server_name) do
-      nil ->
-        {:error, :shared_server_not_running}
-
-      _pid ->
-        # credo:disable-for-next-line Credo.Check.Refactor.Apply
-        ws_url = apply(@lightpanda_server, :ws_url, [server_name])
-        start_session_at(ws_url, opts)
-    end
+  @spec start_session(GenServer.server(), keyword) ::
+          {:ok, SurfBoard.Session.t()} | {:error, term}
+  def start_session(browser, opts) when browser != nil and is_list(opts) do
+    if GenServer.whereis(browser),
+      do: start_session_on({:browser, browser}, opts),
+      else: {:error, :shared_server_not_running}
   end
 
   @doc """
@@ -285,7 +291,7 @@ defmodule SurfBoard.Driver.Lightpanda do
   """
   @spec connect_session(String.t(), keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
   def connect_session(ws_url, opts \\ []) when is_binary(ws_url) do
-    start_session_at(ws_url, opts)
+    start_session_on({:url, ws_url}, opts)
   end
 
   # A fresh WebSocket per session, opened by the session's actor.
@@ -293,14 +299,8 @@ defmodule SurfBoard.Driver.Lightpanda do
   # Target.setDiscoverTargets isn't sent, because Lightpanda's partial
   # CDP implementation may not support it. So Target.detachedFromTarget
   # won't fire for Lightpanda sessions.
-  defp start_session_at(ws_url, opts) do
-    with {:ok, session} <-
-           SessionBringUp.start_session(
-             {:per_session, ws_url},
-             &Acquire.fresh_ws/1,
-             build_template(opts),
-             opts
-           ) do
+  defp start_session_on(connect_to, opts) do
+    with {:ok, session} <- CDPSession.start(connect_to, build_template(opts), opts) do
       post_start(session, opts)
     end
   end
@@ -315,6 +315,7 @@ defmodule SurfBoard.Driver.Lightpanda do
       spec_module: __MODULE__,
       spec: spec(),
       live_view_aware?: Keyword.get(opts, :live_view_aware, false),
+      session_opts: Keyword.take(opts, [:base_url, :max_wait_time]),
       driver_state: %SurfBoard.Transport.DriverState{
         flat_session_id?: true,
         # Lightpanda's JS engine doesn't ship a real document.evaluate
@@ -340,12 +341,7 @@ defmodule SurfBoard.Driver.Lightpanda do
       _ = CDPClient.set_window_size(session, window_size[:width], window_size[:height])
     end
 
-    # `:base_url`/`:max_wait_time` govern later calls rather than
-    # session startup, so they ride on the session — that way an
-    # application's own session isn't governed by whatever a test
-    # suite configured globally.
-    session_opts = Keyword.take(opts, [:base_url, :max_wait_time])
-    {:ok, %{session | session_opts: session_opts}}
+    {:ok, session}
   end
 
   # Lightpanda accepts `Network.setUserAgentOverride` and returns

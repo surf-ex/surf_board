@@ -3,25 +3,25 @@ defmodule SurfBoard.Driver.ChromeCDP do
 
   # Chrome over CDP: ONE WebSocket per running instance, shared across
   # every session started against it via CDP's flat-session protocol.
-  # This module IS the launcher — a GenServer holding the connection
-  # config plus a lazily-connected, cached ws_pid.
+  # A `Transport.Browser` holds that connection, made on first use, and
+  # is what an instance's name refers to.
   #
   # Two ways to get that connection, as two constructors on this same
   # module rather than two separate driver modules: they fail
   # differently (`validate_local/0` — "Chrome not found" — vs.
   # `validate_remote/0` — "no remote_url configured") and supervise
-  # different things (a spawned Chrome process + this worker, vs. just
-  # this worker), but everything downstream of "I have a ws_pid" —
-  # spec/0, the session template, post-connection setup, the GenServer
-  # itself — is identical, so it isn't duplicated: it lives once, here,
-  # parameterized by `resolve_ws_url`.
+  # different things (a spawned Chrome process + its `Browser`, vs. just
+  # the `Browser`), but everything downstream of "I have a ws_url" —
+  # spec/0, the session template, post-connection setup — is identical,
+  # so it isn't duplicated: it lives once, here, parameterized by
+  # `resolve_ws_url`.
   #
   #   * `start_link/1` — launches and owns a local Chrome process. This
   #     is a Supervisor (not this module itself): it owns a
-  #     `Chrome.Server` and this module's own GenServer as its two
+  #     `Chrome.Server` and a `Transport.Browser` as its two
   #     children, giving the spawned Chrome the same crash-restart
   #     guarantee this driver's own default instance gets. The
-  #     GenServer child is registered under the `:name` you asked for
+  #     `Browser` is registered under the `:name` you asked for
   #     — that name (not this Supervisor's pid) is what you use
   #     afterward:
   #
@@ -31,22 +31,20 @@ defmodule SurfBoard.Driver.ChromeCDP do
   #   * `connect/1` — connects to a Chrome you don't manage, via `:url`
   #     (a literal ws(s):// URL, or a bare host:port DevTools endpoint
   #     discovered via /json/version). Nothing to spawn, nothing to
-  #     supervise — it's a plain `GenServer.start_link/3` under the
-  #     hood, returning `{:ok, pid}` directly (or registering it under
-  #     `:name` if given).
+  #     supervise — it starts just the `Browser`, returning
+  #     `{:ok, pid}` directly (or registering it under `:name` if
+  #     given).
   #
   # Each `start_session/2`:
   #
-  #   1. Fetches the shared ws_pid from this process's own state
-  #      (lazily connecting on first use, caching it for every session
-  #      that follows — see `handle_call/3`'s `:get_ws_pid` clause).
-  #   2. Starts the session's actor, which creates a fresh
-  #      BrowserContext on that shared WS, a Target inside it, and
-  #      attaches (flat session) — via `SessionBringUp.start_session/4`
-  #      and `Clients.CDP.Acquire.shared_ws/1`.
+  #   1. Starts the session's actor, which joins the `Browser`. That
+  #      connects if this is the first session, and opens a fresh
+  #      BrowserContext on the shared WS.
+  #   2. The actor creates a Target inside it and attaches (flat
+  #      session) — see `Clients.CDP.Session.start/3`.
   #
-  # Teardown disposes the BrowserContext (which kills its targets) but
-  # leaves the shared WS alone.
+  # When the actor ends, however it ends, the `Browser` disposes the
+  # BrowserContext (which kills its targets). The shared WS stays.
   #
   # There's a default instance for each entry point — bare `child_spec/1`
   # (spawn a local Chrome) and `remote_child_spec/0` (connect to
@@ -55,15 +53,13 @@ defmodule SurfBoard.Driver.ChromeCDP do
   # whichever matches how you want the *default*, unnamed
   # `start_session/1` to connect.
 
-  use GenServer
-
   alias SurfBoard.DependencyError
-  alias SurfBoard.Clients.CDP.Acquire
   alias SurfBoard.Clients.CDP.Client, as: CDPClient
-  alias SurfBoard.Clients.CDP.SessionBringUp
+  alias SurfBoard.Clients.CDP.Session, as: CDPSession
   alias SurfBoard.Driver.Spec
   alias SurfBoard.Driver.Chrome.Server, as: ChromeServer
   alias SurfBoard.Launcher.{Metadata, UserAgent}
+  alias SurfBoard.Transport.{Browser, WebSocket}
 
   @base_user_agent "Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 " <>
                      "(KHTML, like Gecko) Chrome/41.0.2228.0 Safari/537.36"
@@ -91,9 +87,8 @@ defmodule SurfBoard.Driver.ChromeCDP do
   defmodule Supervised do
     @moduledoc false
     # The actual Supervisor behind `start_link/1` — split into its own
-    # module so this module itself stays a plain GenServer, matching
-    # `connect/1`'s shape (a bare `GenServer.start_link/3`), rather
-    # than `use Supervisor` making the whole module implicitly one.
+    # module rather than `use Supervisor` making the whole driver
+    # module implicitly one.
     use Supervisor
 
     alias SurfBoard.Driver.ChromeCDP
@@ -105,17 +100,11 @@ defmodule SurfBoard.Driver.ChromeCDP do
     @impl Supervisor
     def init({name, opts}) do
       server_name = ChromeCDP.server_name(name)
-      config = %{resolve_ws_url: fn -> ChromeServer.ws_url(server_name) end}
+      resolve_ws_url = fn -> ChromeServer.ws_url(server_name) end
 
       children = [
         {ChromeServer, [name: server_name] ++ Keyword.take(opts, [:args, :chrome_path])},
-        Supervisor.child_spec(
-          %{
-            id: name,
-            start: {ChromeCDP, :start_worker, [name, config, opts]}
-          },
-          []
-        )
+        %{id: name, start: {ChromeCDP, :start_browser, [name, resolve_ws_url]}}
       ]
 
       Supervisor.init(children, strategy: :one_for_one)
@@ -123,10 +112,6 @@ defmodule SurfBoard.Driver.ChromeCDP do
   end
 
   @default_name __MODULE__.Default
-
-  # Bounds :get_ws_pid, which may include /json/version discovery plus
-  # the connect and Target.setDiscoverTargets round trips.
-  @connect_timeout 30_000
 
   @doc """
   Launches and owns a local Chrome process. `:name` defaults to this
@@ -198,8 +183,7 @@ defmodule SurfBoard.Driver.ChromeCDP do
   @spec connect(keyword) :: GenServer.on_start()
   def connect(opts) do
     url = Keyword.fetch!(opts, :url)
-    config = %{resolve_ws_url: fn -> resolve_remote_ws_url(url) end}
-    start_worker(Keyword.get(opts, :name), config, opts)
+    start_browser(Keyword.get(opts, :name), fn -> resolve_remote_ws_url(url) end)
   end
 
   @doc false
@@ -256,7 +240,7 @@ defmodule SurfBoard.Driver.ChromeCDP do
   # ----- Session lifecycle -----
   #
   # Shared by both entry points above — the connection is already a
-  # live GenServer by the time start_session/2 runs, and everything
+  # live `Transport.Browser` by the time start_session/2 runs, and everything
   # from here on doesn't care whether it got there by spawning or by
   # connecting.
 
@@ -264,24 +248,15 @@ defmodule SurfBoard.Driver.ChromeCDP do
   Starts a new session against `server` (a pid, or the name a
   `start_link/1`/`connect/1` instance was registered under).
 
-  Only the cached shared ws_pid lookup runs inside `server`'s own
-  process (a brief `GenServer.call`, `:get_ws_pid`). The round trips
-  that create the BrowserContext and Target run in the session's own
-  actor: in `server` they would make concurrent session starts queue
-  behind a single mailbox, and in the calling process nothing would
-  clean up if it died partway.
+  The work runs in the session's own actor: in `server` it would make
+  concurrent session starts queue behind a single mailbox, and in the
+  calling process nothing would clean up if it died partway.
   """
   @spec start_session(GenServer.server(), keyword) ::
           {:ok, SurfBoard.Session.t()} | {:error, term}
   def start_session(server, opts) when server != nil and is_list(opts) do
-    with {:ok, ws_pid} <- GenServer.call(server, :get_ws_pid, @connect_timeout),
-         {:ok, session} <-
-           SessionBringUp.start_session(
-             {:shared, ws_pid},
-             &Acquire.shared_ws/1,
-             build_template(opts),
-             opts
-           ) do
+    with {:ok, session} <-
+           CDPSession.start({:browser, server}, build_template(opts), opts) do
       post_start(session, opts)
     end
   end
@@ -297,66 +272,32 @@ defmodule SurfBoard.Driver.ChromeCDP do
     start_session(@default_name, opts)
   end
 
-  # ----- GenServer -----
-  #
-  # This process holds exactly one piece of state: the lazily-connected,
-  # cached shared ws_pid. It does no session-start work itself — see
-  # start_session/2's moduledoc above for why. It links to the socket
-  # (trapping exits), so the socket dies with it and a dead socket is
-  # reconnected on the next call.
+  # ----- Connection -----
 
+  # `connect/1` and `Supervised` both end up here.
   @doc false
-  def start_worker(name, config, opts) do
-    start_opts = if name, do: [name: name], else: []
-    GenServer.start_link(__MODULE__, config, start_opts ++ Keyword.take(opts, [:name]))
+  def start_browser(name, resolve_ws_url) do
+    Browser.start_link(
+      %Browser.Config{
+        driver: __MODULE__,
+        socket_mod: WebSocket,
+        connect: fn -> open_shared_ws(resolve_ws_url) end,
+        context: %{
+          # Chrome closes the context itself if the socket is lost.
+          open: {"Target.createBrowserContext", %{disposeOnDetach: true}},
+          close: "Target.disposeBrowserContext",
+          key: "browserContextId"
+        }
+      },
+      name
+    )
   end
 
-  @impl GenServer
-  def init(%{resolve_ws_url: resolve_ws_url}) do
-    Process.flag(:trap_exit, true)
-    {:ok, %{resolve_ws_url: resolve_ws_url, ws_pid: nil}}
-  end
-
-  @impl GenServer
-  def handle_call(:get_ws_pid, _from, state) do
-    # alive? covers a socket that died before its EXIT was handled.
-    if is_pid(state.ws_pid) and Process.alive?(state.ws_pid) do
-      {:reply, {:ok, state.ws_pid}, state}
-    else
-      reply_with_new_ws(state)
-    end
-  end
-
-  defp reply_with_new_ws(state) do
-    case establish_ws(state.resolve_ws_url) do
-      {:ok, pid} -> {:reply, {:ok, pid}, %{state | ws_pid: pid}}
-      {:error, _} = err -> {:reply, err, state}
-    end
-  end
-
-  @impl GenServer
-  def handle_info({:EXIT, pid, _reason}, %{ws_pid: pid} = state) do
-    {:noreply, %{state | ws_pid: nil}}
-  end
-
-  def handle_info(_msg, state), do: {:noreply, state}
-
-  @impl GenServer
-  def terminate(_reason, %{ws_pid: pid}) when is_pid(pid) do
-    SurfBoard.Transport.WebSocket.close(pid)
-  catch
-    :exit, _ -> :ok
-  end
-
-  def terminate(_reason, _state), do: :ok
-
-  defp establish_ws(resolve_ws_url) do
+  defp open_shared_ws(resolve_ws_url) do
     with {:ok, pid} <- CDPClient.connect_ws(resolve_ws_url.()) do
       Process.link(pid)
-      {:ok, pid}
+      {:ok, {:shared, pid}, %{}}
     end
-  catch
-    kind, reason -> {:error, {:connect_failed, {kind, reason}}}
   end
 
   defp build_template(opts) do
@@ -367,7 +308,8 @@ defmodule SurfBoard.Driver.ChromeCDP do
       spec_module: __MODULE__,
       spec: spec(),
       live_view_aware?: Keyword.get(opts, :live_view_aware, false),
-      capabilities: Keyword.get(opts, :capabilities, %{})
+      capabilities: Keyword.get(opts, :capabilities, %{}),
+      session_opts: Keyword.take(opts, [:base_url, :max_wait_time])
     }
   end
 
@@ -391,12 +333,7 @@ defmodule SurfBoard.Driver.ChromeCDP do
       _ = CDPClient.set_window_size(session, window_size[:width], window_size[:height])
     end
 
-    # `:base_url`/`:max_wait_time` govern later calls rather than
-    # session startup, so they ride on the session — that way an
-    # application's own session isn't governed by whatever a test
-    # suite configured globally.
-    session_opts = Keyword.take(opts, [:base_url, :max_wait_time])
-    {:ok, %{session | session_opts: session_opts}}
+    {:ok, session}
   end
 
   # ----- Per-spec overrides -----
