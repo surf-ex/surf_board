@@ -127,6 +127,32 @@ defmodule SurfBoard.Transport.BrowserTest do
     assert new != socket
   end
 
+  # Each socket numbers its commands from 1.
+  test "an answer from a lost socket isn't taken for one from its replacement" do
+    browser = start_browser()
+    first = start_async(browser)
+    assert_receive {:sent, "open", _, answer_first}
+    {:ok, {:shared, socket}, _} = Browser.connection(browser)
+
+    # Queue up, in this order: a join, the old answer, the socket's exit.
+    :sys.suspend(browser)
+    second = start_async(browser)
+
+    assert eventually(fn ->
+             Process.info(browser, :message_queue_len) == {:message_queue_len, 1}
+           end)
+
+    answer_first.({:ok, %{"id" => "old"}})
+    Process.exit(socket, :kill)
+    assert eventually(fn -> not Process.alive?(socket) end)
+    :sys.resume(browser)
+
+    assert {:error, :session_closed} = Task.await(first)
+    assert_receive {:sent, "open", _, answer_second}
+    answer_second.({:ok, %{"id" => "new"}})
+    assert {:ok, %{browsing_context: "new"}} = Task.await(second)
+  end
+
   test "a browser that can't be reconnected to stops" do
     browser = start_browser(on_lost: :stop)
     ref = Process.monitor(browser)

@@ -218,7 +218,7 @@ defmodule SurfBoard.Transport.Browser do
   # ----- Connection -----
 
   defp with_connection(state, fun) do
-    state = if socket_dead?(state), do: lost(state), else: state
+    state = check_socket(state)
 
     case state.conn || connect(state.config) do
       {{:shared, _}, _} = conn -> fun.(conn, %{state | conn: conn})
@@ -238,16 +238,23 @@ defmodule SurfBoard.Transport.Browser do
 
   defp connect_failed(state, reason), do: {:reply, {:error, reason}, state}
 
-  # The socket may have died before its :EXIT got here.
-  defp socket_dead?(%{conn: {{:shared, socket}, _}, config: %{on_lost: :reconnect}}),
-    do: not Process.alive?(socket)
+  # The socket may have died without us having got to its :EXIT yet.
+  defp check_socket(%{conn: {{:shared, socket}, _}, config: %{on_lost: :reconnect}} = state) do
+    if Process.alive?(socket) do
+      state
+    else
+      receive do: ({:EXIT, ^socket, _} -> lost(state))
+    end
+  end
 
-  defp socket_dead?(_), do: false
+  defp check_socket(state), do: state
 
   # Contexts went with the connection that opened them, and no answer
   # will come for anything sent on it. The actors see the socket die
   # for themselves.
   defp lost(state) do
+    drop_answers()
+
     for {_, waiting} <- state.pending do
       case waiting do
         {:opening, _, from} -> GenServer.reply(from, {:error, :session_closed})
@@ -257,6 +264,16 @@ defmodule SurfBoard.Transport.Browser do
 
     sessions = Map.new(state.sessions, fn {ref, entry} -> {ref, %{entry | context: nil}} end)
     %{state | conn: nil, pending: %{}, sessions: sessions}
+  end
+
+  # Wire ids start again on the next socket, so an answer from this one
+  # could be taken for an answer from that.
+  defp drop_answers do
+    receive do
+      {:v2_response, _, _} -> drop_answers()
+    after
+      0 -> :ok
+    end
   end
 
   # An actor that just died may still be listed: its :DOWN is on the way.
