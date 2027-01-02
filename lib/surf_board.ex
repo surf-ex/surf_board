@@ -26,10 +26,8 @@ defmodule SurfBoard do
       time, so not for `async: true` tests.
     * `SurfBoard.Driver.Lightpanda` — a lightweight headless browser.
       `start_link/1` spawns and owns a shared local instance every
-      session multiplexes over; `spawn_session/1` spawns a private
-      instance for just one session (slower, fully isolated);
-      `connect_session/2` connects to a Lightpanda instance this
-      library never launches.
+      session shares; `connect_session/2` connects to a Lightpanda
+      instance this library never launches.
 
   None of them start anything on their own — nothing about loading
   this library depends on Chrome/Lightpanda being installed, only on
@@ -38,8 +36,8 @@ defmodule SurfBoard do
   `SurfBoard.Driver.ChromeCDP` in a children list resolves to its
   `child_spec/1` callback, which spawns and registers *the* default
   instance. Not every entry point has a persistent instance to hold —
-  `Driver.Lightpanda.spawn_session/1`/`connect_session/2` start or
-  dial fresh per session, so there's no child spec for those at all:
+  `Driver.Lightpanda.connect_session/2` dials fresh per session, so
+  there's no child spec for it at all:
 
   ```
   # in your application's own Supervisor (or a script's, via

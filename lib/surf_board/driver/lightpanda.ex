@@ -1,42 +1,23 @@
 defmodule SurfBoard.Driver.Lightpanda do
   @moduledoc false
 
-  # Lightpanda over CDP. Three ways to get a connection, as three
-  # entry points on this one module rather than three separate driver
-  # modules: they fail differently (`validate_shared/0` checks a
-  # running shared instance, `validate_isolated/0` checks the
-  # `lightpanda` package is loaded, connecting has nothing to
-  # validate at all — the caller already has a URL) and supervise
-  # different things (a shared binary; nothing persistent at all —
-  # every session spawns or dials fresh), but everything downstream of
-  # "I have a ws_url" — spec/0, the session template, post-connection
-  # setup, the User-Agent-unsupported warning — is identical, so it
-  # isn't duplicated: it lives once, here.
+  # Lightpanda over CDP. Two ways to get a connection:
   #
   #   * `start_link/1` — launches and owns a local Lightpanda process
-  #     that every `start_session/2` call against it multiplexes over
-  #     (fresh WS per session — Lightpanda
-  #     accepts many WS to one binary, so nothing is cached; the
-  #     shared binary's ws_url is looked up fresh every call):
+  #     that every `start_session/2` call against it shares. Each session
+  #     opens its own WebSocket, because Lightpanda accepts many per
+  #     process, so nothing is cached: the ws_url is looked up every call.
   #
   #       {:ok, _sup} = Driver.Lightpanda.start_link(name: MyApp.TestLightpanda)
   #       {:ok, session} = Driver.Lightpanda.start_session(MyApp.TestLightpanda, [])
   #
-  #   * `spawn_session/1` — spawns a brand-new private Lightpanda
-  #     binary for just this one session, starts it, and kills it on
-  #     teardown. The slowest way to get a session (pays binary-startup
-  #     cost every time) but the most isolated (no contention with any
-  #     other session). Uses `SurfBoard.Clients.CDP.Acquire.fresh_ws/3`
-  #     for the target/attach sequence and `Clients.CDP.SessionBringUp`
-  #     for the rest — the pieces of CDP session bring-up genuinely
-  #     shared with `Driver.ChromeCDP`'s own connection logic (a
-  #     different `Acquire` shape, same module and `SessionBringUp`).
+  #     For a browser no other session uses, start a second instance
+  #     under its own name.
   #
   #   * `connect_session/2` — connects to a Lightpanda instance this
-  #     driver never launches at all, given its `ws_url` directly.
-  #     Uses the same `start_session_acquired/3` bring-up as
-  #     `spawn_session/1` — the only difference is whether there's a
-  #     process to spawn and later kill.
+  #     driver never launches, given its `ws_url`.
+  #
+  # Everything after "I have a ws_url" is the same for both.
 
   alias SurfBoard.DependencyError
   alias SurfBoard.Clients.CDP.Acquire
@@ -251,14 +232,6 @@ defmodule SurfBoard.Driver.Lightpanda do
   @spec validate_shared() :: :ok | {:error, DependencyError.t()}
   def validate_shared, do: validate_package_loaded()
 
-  @doc """
-  Checks whether `spawn_session/1` can actually succeed — the
-  `lightpanda` package is loaded — without starting anything. Returns
-  `:ok | {:error, %SurfBoard.DependencyError{}}`.
-  """
-  @spec validate_isolated() :: :ok | {:error, DependencyError.t()}
-  def validate_isolated, do: validate_package_loaded()
-
   defp validate_package_loaded do
     if Code.ensure_loaded?(@lightpanda_server) do
       :ok
@@ -292,7 +265,7 @@ defmodule SurfBoard.Driver.Lightpanda do
       _pid ->
         # credo:disable-for-next-line Credo.Check.Refactor.Apply
         ws_url = apply(@lightpanda_server, :ws_url, [server_name])
-        start_session_acquired(ws_url, nil, opts)
+        start_session_acquired(ws_url, opts)
     end
   end
 
@@ -305,89 +278,39 @@ defmodule SurfBoard.Driver.Lightpanda do
     start_session(@default_name, opts)
   end
 
-  # ----- Spawn a brand-new private Lightpanda binary per session -----
-
-  @doc """
-  Spawns a fresh, private Lightpanda binary and starts a session
-  against it. Fails with `{:error, :lightpanda_package_not_loaded}` if
-  the `lightpanda` package isn't on the load path.
-  """
-  @spec spawn_session(keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
-  def spawn_session(opts \\ []) do
-    if Code.ensure_loaded?(@lightpanda_server) do
-      start_link_args = [[name: nil, wrapper_script: wrapper_script()]]
-      # credo:disable-for-next-line Credo.Check.Refactor.Apply
-      {:ok, server_pid} = apply(@lightpanda_server, :start_link, start_link_args)
-
-      # credo:disable-for-next-line Credo.Check.Refactor.Apply
-      ws_url = apply(@lightpanda_server, :ws_url, [server_pid])
-      start_session_acquired(ws_url, server_pid, opts)
-    else
-      {:error, :lightpanda_package_not_loaded}
-    end
-  end
-
-  defp stop_server(pid) do
-    try do
-      GenServer.stop(pid, :normal, 5_000)
-    catch
-      _, _ -> :ok
-    end
-
-    :ok
-  end
-
   # ----- Connect to a Lightpanda instance this driver never launches -----
 
   @doc """
   Connects to a Lightpanda instance at `ws_url` and starts a session
-  against it. Nothing to spawn, nothing to kill on teardown — that's
-  the only real difference from `spawn_session/1`, which shares this
-  function's bring-up sequence.
+  against it. Ending the session leaves that instance running.
   """
   @spec connect_session(String.t(), keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
   def connect_session(ws_url, opts \\ []) when is_binary(ws_url) do
-    start_session_acquired(ws_url, nil, opts)
+    start_session_acquired(ws_url, opts)
   end
 
-  # A fresh WebSocket per session, and (for spawn_session/1) a fresh
-  # browser process to go with it. Uses `Acquire.fresh_ws/3` — the
-  # target/attach sequence genuinely shared with `Driver.ChromeCDP`'s
-  # own :isolated-shaped acquisition — plus `SessionBringUp` for the
-  # shared second half.
+  # A fresh WebSocket per session.
   #
-  # Note: unlike Chrome, this is Lightpanda-only, whose partial CDP
-  # implementation may not support Target.setDiscoverTargets — not
-  # sent here (`Acquire.fresh_ws/3` doesn't send it either), so
-  # Target.detachedFromTarget won't fire for Lightpanda sessions.
-  defp start_session_acquired(ws_url, server_pid, opts) do
-    template = build_template(opts)
-    extra_driver_state = %SurfBoard.Transport.DriverState{server_pid: server_pid}
-    on_close = if is_pid(server_pid), do: fn -> stop_server(server_pid) end
+  # Target.setDiscoverTargets isn't sent, because Lightpanda's partial
+  # CDP implementation may not support it. So Target.detachedFromTarget
+  # won't fire for Lightpanda sessions.
+  defp start_session_acquired(ws_url, opts) do
+    with {:ok, ws_pid} <- WebSocket.start(ws_url) do
+      case Acquire.fresh_ws(ws_pid) do
+        {:ok, acquired} ->
+          with {:ok, session} <-
+                 SessionBringUp.start_session_from(acquired, build_template(opts), opts) do
+            post_start(session, opts)
+          end
 
-    case WebSocket.start(ws_url) do
-      {:ok, ws_pid} ->
-        case Acquire.fresh_ws(ws_pid, extra_driver_state, on_close) do
-          {:ok, acquired} ->
-            with {:ok, session} <- SessionBringUp.start_session_from(acquired, template, opts) do
-              post_start(session, opts)
-            end
-
-          err ->
-            # Failed mid-bring-up: close the socket and kill the spawned
-            # binary (if any) so neither leaks per failed session.
-            CDPClient.close_ws(ws_pid)
-            if is_pid(server_pid), do: stop_server(server_pid)
-            err
-        end
-
-      err ->
-        if is_pid(server_pid), do: stop_server(server_pid)
-        err
+        err ->
+          CDPClient.close_ws(ws_pid)
+          err
+      end
     end
   end
 
-  # ----- Shared across all three entry points -----
+  # ----- Shared by both entry points -----
 
   defp build_template(opts) do
     %SurfBoard.Session{
