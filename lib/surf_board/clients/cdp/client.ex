@@ -89,21 +89,6 @@ defmodule SurfBoard.Clients.CDP.Client do
   # (attach) or after its actor has already stopped (teardown).
 
   @doc """
-  Teardown that closes the WebSocket. Use when the session OWNS
-  its WS (a per-session connection).
-  """
-  @spec close_ws(pid) :: :ok
-  def close_ws(ws_pid) when is_pid(ws_pid) do
-    try do
-      SurfBoard.Transport.WebSocket.close(ws_pid)
-    catch
-      :exit, _ -> :ok
-    end
-
-    :ok
-  end
-
-  @doc """
   Teardown that disposes a Chrome BrowserContext on a shared WS.
   """
   @spec dispose_browser_context(pid, String.t()) :: :ok

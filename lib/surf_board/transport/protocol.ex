@@ -90,7 +90,7 @@ defmodule SurfBoard.Transport.Protocol do
   #   * The actor is started by the driver's own `start_session`
   #     function, which ends with an actor pid honoring this contract.
   #   * The actor monitors its owner; if the owner dies, it stops
-  #     itself and runs its teardown_fun.
+  #     itself and runs its teardown.
   #   * `stop/1` triggers an orderly shutdown.
 
   alias SurfBoard.Session

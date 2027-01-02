@@ -1,39 +1,35 @@
 defmodule SurfBoard.Clients.CDP.Acquire do
   @moduledoc false
 
-  # Connection-acquisition shapes genuinely shared across CDP-speaking
-  # drivers — the wire sequence that turns "I have an open (or
-  # about-to-open) WebSocket" into the `acquired` map
-  # `SurfBoard.Clients.CDP.SessionBringUp.start_session_from/3`
-  # expects, plus the matching teardown closure. Two shapes exist
-  # because two drivers genuinely need different ones:
+  # Creates what a CDP session needs in the browser, over a WebSocket
+  # that's already open. There are two shapes, one per kind of socket:
   #
-  #   * `shared_ws/1` — the connection is a long-lived WebSocket shared
-  #     across many sessions (Driver.ChromeCDP). Needs its own fresh
-  #     BrowserContext first, so sessions started on the same shared
-  #     connection don't see each other's state; teardown disposes
-  #     that context (which kills its targets) but leaves the shared
-  #     WS itself alone.
-  #   * `fresh_ws/1` — the connection is this session's own WebSocket,
-  #     already open, nothing else using it (every Driver.Lightpanda
-  #     entry point). No BrowserContext step
-  #     — the whole connection is already scoped to one session;
-  #     teardown just closes the WS.
+  #   * `shared_ws/1` — the socket serves many sessions
+  #     (Driver.ChromeCDP). Needs its own fresh BrowserContext first, so
+  #     sessions on the same socket don't see each other's state;
+  #     teardown disposes that context, which kills its targets, and
+  #     leaves the socket alone.
+  #   * `fresh_ws/1` — the socket serves just this session
+  #     (Driver.Lightpanda). No BrowserContext step, and no teardown:
+  #     closing the socket takes the target with it.
   #
-  # Both return `{:ok, acquired} | {:error, term}` where `acquired` is
-  # exactly the map `SessionBringUp.start_session_from/3` takes.
+  # Both run inside the session's `Transport.Actor`, as the `acquire`
+  # step `SessionBringUp.start_session/4` hands it, so the actor already
+  # watches the owner by the time there's anything to clean up.
 
   alias SurfBoard.Clients.CDP.Client, as: CDPClient
   alias SurfBoard.Transport.DriverState
   alias SurfBoard.Transport.WebSocket
 
+  @typedoc """
+    * `:session_id`   — the CDP flat-session sessionId (routing key)
+    * `:teardown`     — undoes the acquisition, or `nil` if closing the
+                        socket is enough
+    * `:driver_state` — becomes the session's `driver_state`
+  """
   @type acquired :: %{
-          ws_pid: pid,
-          target_id: String.t(),
           session_id: String.t(),
-          browser_context_id: String.t() | nil,
-          teardown_fun: (SurfBoard.Session.t() -> any),
-          owns_socket?: boolean(),
+          teardown: (-> any) | nil,
           driver_state: DriverState.t()
         }
 
@@ -43,30 +39,26 @@ defmodule SurfBoard.Clients.CDP.Acquire do
   session). Teardown disposes the BrowserContext, leaving `ws_pid`
   itself alone.
   """
-  @spec shared_ws(pid, DriverState.t()) :: {:ok, acquired} | {:error, term}
-  def shared_ws(ws_pid, extra_driver_state \\ %DriverState{}) do
+  @spec shared_ws(pid) :: {:ok, acquired} | {:error, term}
+  def shared_ws(ws_pid) do
     with {:ok, %{"browserContextId" => ctx_id}} <-
            WebSocket.send_sync(ws_pid, "Target.createBrowserContext", %{}) do
-      case create_and_attach(ws_pid, ctx_id) do
+      case create_and_attach(ws_pid, %{browserContextId: ctx_id}) do
         {:ok, target_id, session_id} ->
-          teardown = fn _session ->
+          teardown = fn ->
             WebSocket.unsubscribe_all(ws_pid, session_id)
             CDPClient.dispose_browser_context(ws_pid, ctx_id)
           end
 
           {:ok,
            %{
-             ws_pid: ws_pid,
-             target_id: target_id,
              session_id: session_id,
-             browser_context_id: ctx_id,
-             teardown_fun: teardown,
-             owns_socket?: false,
-             driver_state: %{
-               extra_driver_state
-               | target_id: target_id,
-                 browser_context_id: ctx_id,
-                 flat_session_id?: true
+             teardown: teardown,
+             driver_state: %DriverState{
+               target_id: target_id,
+               browser_context_id: ctx_id,
+               flat_session_id?: true,
+               shared_connection?: true
              }
            }}
 
@@ -77,37 +69,29 @@ defmodule SurfBoard.Clients.CDP.Acquire do
     end
   end
 
-  defp create_and_attach(ws_pid, ctx_id) do
-    with {:ok, %{"targetId" => target_id}} <-
-           WebSocket.send_sync(ws_pid, "Target.createTarget", %{
-             url: "about:blank",
-             browserContextId: ctx_id
-           }),
-         {:ok, session_id} <- CDPClient.attach_to_target(ws_pid, target_id) do
-      {:ok, target_id, session_id}
-    end
-  end
-
   @doc """
-  Acquires a session on a WebSocket that's already open and scoped to
-  just this session: creates a Target, attaches (flat session). No
-  BrowserContext step. Teardown closes `ws_pid`.
+  Acquires a session on a WebSocket that serves just this session:
+  creates a Target, attaches (flat session).
   """
   @spec fresh_ws(pid) :: {:ok, acquired} | {:error, term}
   def fresh_ws(ws_pid) do
-    with {:ok, %{"targetId" => target_id}} <-
-           WebSocket.send_sync(ws_pid, "Target.createTarget", %{url: "about:blank"}),
-         {:ok, session_id} <- CDPClient.attach_to_target(ws_pid, target_id) do
+    with {:ok, target_id, session_id} <- create_and_attach(ws_pid, %{}) do
       {:ok,
        %{
-         ws_pid: ws_pid,
-         target_id: target_id,
          session_id: session_id,
-         browser_context_id: nil,
-         teardown_fun: fn _session -> CDPClient.close_ws(ws_pid) end,
-         owns_socket?: true,
+         teardown: nil,
          driver_state: %DriverState{target_id: target_id, flat_session_id?: true}
        }}
+    end
+  end
+
+  defp create_and_attach(ws_pid, params) do
+    params = Map.put(params, :url, "about:blank")
+
+    with {:ok, %{"targetId" => target_id}} <-
+           WebSocket.send_sync(ws_pid, "Target.createTarget", params),
+         {:ok, session_id} <- CDPClient.attach_to_target(ws_pid, target_id) do
+      {:ok, target_id, session_id}
     end
   end
 end

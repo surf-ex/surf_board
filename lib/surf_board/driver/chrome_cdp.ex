@@ -40,13 +40,10 @@ defmodule SurfBoard.Driver.ChromeCDP do
   #   1. Fetches the shared ws_pid from this process's own state
   #      (lazily connecting on first use, caching it for every session
   #      that follows — see `handle_call/3`'s `:get_ws_pid` clause).
-  #   2. Creates a fresh BrowserContext on that shared WS, a Target
-  #      inside it, and attaches (flat session) — via
-  #      `Clients.CDP.Acquire.shared_ws/2`, the one piece of this
-  #      genuinely shared with `Driver.Lightpanda`'s own
-  #      connection-acquisition code (different shape, same module).
-  #   3. Folds the above into a session template via
-  #      `SessionBringUp.start_session_from/3`.
+  #   2. Starts the session's actor, which creates a fresh
+  #      BrowserContext on that shared WS, a Target inside it, and
+  #      attaches (flat session) — via `SessionBringUp.start_session/4`
+  #      and `Clients.CDP.Acquire.shared_ws/1`.
   #
   # Teardown disposes the BrowserContext (which kills its targets) but
   # leaves the shared WS alone.
@@ -268,22 +265,23 @@ defmodule SurfBoard.Driver.ChromeCDP do
   `start_link/1`/`connect/1` instance was registered under).
 
   Only the cached shared ws_pid lookup runs inside `server`'s own
-  process (a brief `GenServer.call`, `:get_ws_pid`) — the actual
-  session-start sequence (BrowserContext/Target/attach wire round
-  trips, session bring-up) runs in the CALLING process. Serializing
-  all of that through one GenServer would turn concurrent session
-  starts into a queue behind a single mailbox; the shared ws_pid is
-  the only thing that genuinely needs one owner.
+  process (a brief `GenServer.call`, `:get_ws_pid`). The round trips
+  that create the BrowserContext and Target run in the session's own
+  actor: in `server` they would make concurrent session starts queue
+  behind a single mailbox, and in the calling process nothing would
+  clean up if it died partway.
   """
   @spec start_session(GenServer.server(), keyword) ::
           {:ok, SurfBoard.Session.t()} | {:error, term}
   def start_session(server, opts) when server != nil and is_list(opts) do
-    template = build_template(opts)
-
     with {:ok, ws_pid} <- GenServer.call(server, :get_ws_pid, @connect_timeout),
-         {:ok, acquired} <-
-           Acquire.shared_ws(ws_pid, %SurfBoard.Transport.DriverState{shared_connection?: true}),
-         {:ok, session} <- SessionBringUp.start_session_from(acquired, template, opts) do
+         {:ok, session} <-
+           SessionBringUp.start_session(
+             {:shared, ws_pid},
+             &Acquire.shared_ws/1,
+             build_template(opts),
+             opts
+           ) do
       post_start(session, opts)
     end
   end

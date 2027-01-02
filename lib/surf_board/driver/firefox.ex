@@ -145,9 +145,8 @@ defmodule SurfBoard.Driver.Firefox do
           {:ok, SurfBoard.Session.t()} | {:error, term}
   def start_session(name, opts) when is_list(opts) do
     with {:ok, conn} <- GenServer.call(name, :checkout, @connect_timeout) do
-      case open_session(conn.socket, opts) do
+      case start_actor(name, conn.socket, opts) do
         {:ok, session} ->
-          :ok = GenServer.call(name, {:hand_over, session.pid})
           post_start(session, conn.user_agent, opts)
 
         err ->
@@ -157,7 +156,29 @@ defmodule SurfBoard.Driver.Firefox do
     end
   end
 
-  defp open_session(socket, opts) do
+  defp start_actor(name, socket, opts) do
+    caller = self()
+    owner = Keyword.get(opts, :owner, caller)
+
+    Actor.start_link(
+      config: %Actor.Config{
+        socket: {WebSocketClient, {:shared, socket}},
+        load: :wake_once,
+        wire: Wire
+      },
+      # Taking over first means that if the caller dies partway, nobody
+      # else gets the connection until this actor has cleaned up.
+      acquire: fn socket ->
+        with :ok <- GenServer.call(name, {:take_over, caller}) do
+          open_session(socket, owner, opts)
+        end
+      end,
+      owner: owner
+    )
+  end
+
+  # Runs in the session's actor.
+  defp open_session(socket, owner, opts) do
     with {:ok, %{"userContext" => user_context}} <-
            command(socket, "browser.createUserContext", %{}) do
       with {:ok, %{"context" => tab}} <-
@@ -165,16 +186,25 @@ defmodule SurfBoard.Driver.Firefox do
                "type" => "tab",
                "userContext" => user_context
              }),
-           {:ok, %{"script" => script}} <- install_bootstrap(socket, user_context, opts),
-           {:ok, session} <- start_actor(socket, user_context, tab, script, opts) do
-        Enum.each(@actor_events, &WebSocketClient.subscribe(socket, &1, :global, session.pid))
-        {:ok, session}
+           {:ok, %{"script" => script}} <- install_bootstrap(socket, user_context, opts) do
+        Enum.each(@actor_events, &WebSocketClient.subscribe(socket, &1, :global, self()))
+
+        {:ok, build_session(socket, user_context, tab, opts),
+         fn -> close_session(socket, owner, user_context, script) end}
       else
         err ->
           command(socket, "browser.removeUserContext", %{"userContext" => user_context})
           err
       end
     end
+  end
+
+  # Runs in the session's actor as it stops.
+  defp close_session(socket, owner, user_context, script) do
+    Enum.each(@actor_events, &WebSocketClient.unsubscribe(socket, &1, :global, self()))
+    WebSocketClient.unsubscribe(socket, @log_event, :global, owner)
+    command(socket, "script.removePreloadScript", %{"script" => script})
+    command(socket, "browser.removeUserContext", %{"userContext" => user_context})
   end
 
   # The script gets `__surfboard` as a channel; what it sends comes back
@@ -189,10 +219,8 @@ defmodule SurfBoard.Driver.Firefox do
     })
   end
 
-  defp start_actor(socket, user_context, tab, script, opts) do
-    owner = Keyword.get(opts, :owner, self())
-
-    session = %SurfBoard.Session{
+  defp build_session(socket, user_context, tab, opts) do
+    %SurfBoard.Session{
       id: "firefox-#{System.unique_integer([:positive])}",
       url: "about:blank",
       session_url: "about:blank",
@@ -203,21 +231,6 @@ defmodule SurfBoard.Driver.Firefox do
       ws_pid: socket,
       driver_state: %DriverState{browser_context_id: user_context, shared_connection?: true}
     }
-
-    # Runs in the actor as it stops.
-    teardown = fn _session ->
-      Enum.each(@actor_events, &WebSocketClient.unsubscribe(socket, &1, :global, self()))
-      WebSocketClient.unsubscribe(socket, @log_event, :global, owner)
-      command(socket, "script.removePreloadScript", %{"script" => script})
-      command(socket, "browser.removeUserContext", %{"userContext" => user_context})
-    end
-
-    Actor.start_link(
-      config: %Actor.Config{socket: {WebSocketClient, socket}, load: :wake_once, wire: Wire},
-      init_fun: fn -> {:ok, session} end,
-      teardown_fun: teardown,
-      owner: owner
-    )
   end
 
   defp post_start(session, browser_user_agent, opts) do
@@ -277,8 +290,22 @@ defmodule SurfBoard.Driver.Firefox do
     end
   end
 
-  def handle_call({:hand_over, pid}, _from, state), do: {:reply, :ok, hold(state, pid)}
-  def handle_call(:checkin, _from, state), do: {:reply, :ok, release(state)}
+  # The caller may have died, and someone else checked out, before its
+  # actor got here.
+  def handle_call({:take_over, caller}, {actor, _}, %{holder: holder} = state) do
+    if match?({^caller, _}, holder) or not in_use?(holder) do
+      {:reply, :ok, hold(state, actor)}
+    else
+      {:reply, {:error, :session_in_use}, state}
+    end
+  end
+
+  # Only the caller's own hold: a failed actor's ends with the actor.
+  def handle_call(:checkin, {caller, _}, %{holder: {caller, _}} = state) do
+    {:reply, :ok, release(state)}
+  end
+
+  def handle_call(:checkin, _from, state), do: {:reply, :ok, state}
 
   @impl GenServer
   def handle_info({:DOWN, ref, :process, _, _}, %{holder: {_, ref}} = state) do
