@@ -14,18 +14,19 @@ defmodule SurfBoard.Transport.Actor do
   # each driver's start_session/1), covering the two axes that
   # actually vary:
   #
-  #   * `socket` — `{module, pid}`: the socket-owner process commands
-  #                route through. `SurfBoard.Transport.WebSocket` for
-  #                CDP (shared by many sessions on ChromeCDP, one per
-  #                session on Lightpanda); `SurfBoard.Transport.WebSocketClient`
-  #                for BiDi (one per session). Both implement the
-  #                identical `cast_send/5` contract (fire the send,
-  #                return a wire id, deliver the reply later via
-  #                `{:v2_response, wire_id, result}` sent to the given
-  #                owner pid; events arrive as `{:v2_event, method,
-  #                event}`), so this actor's dispatch is the same
-  #                either way. `owns_socket?` says whether the socket
-  #                serves only this session.
+  #   * `socket` — the socket-owner process commands route through:
+  #                `{module, {:shared, pid}}` for one that outlives the
+  #                session (ChromeCDP, Firefox), or `{module,
+  #                {:per_session, ws_url}}` for one this actor opens
+  #                itself and takes down with it (Lightpanda). The
+  #                module is `SurfBoard.Transport.WebSocket` for CDP or
+  #                `SurfBoard.Transport.WebSocketClient` for BiDi. Both
+  #                implement the identical `cast_send/5` contract (fire
+  #                the send, return a wire id, deliver the reply later
+  #                via `{:v2_response, wire_id, result}` sent to the
+  #                given owner pid; events arrive as `{:v2_event,
+  #                method, event}`), so this actor's dispatch is the
+  #                same either way.
   #   * `load`   — `:buffer` (CDP's `Page.lifecycleEvent`, which can
   #                fire more than once and persists until consumed) vs.
   #                `:wake_once` (BiDi's `browsingContext.load`, one-shot
@@ -61,9 +62,9 @@ defmodule SurfBoard.Transport.Actor do
     @moduledoc false
 
     @enforce_keys [:socket, :load, :wire]
-    defstruct [:socket, :load, :wire, owns_socket?: false]
+    defstruct [:socket, :load, :wire]
 
-    @type socket :: {module(), pid()}
+    @type socket :: {module(), {:shared, pid()} | {:per_session, String.t()}}
 
     @type t :: %__MODULE__{
             socket: socket(),
@@ -71,25 +72,25 @@ defmodule SurfBoard.Transport.Actor do
             # The Wire.handle_event/3-shaped module for this actor's
             # protocol — SurfBoard.Clients.CDP.Wire or
             # SurfBoard.Clients.BiDi.Wire.
-            wire: module(),
-            # The socket process serves just this session, so the actor
-            # links to it and closes it on terminate. False for a
-            # socket shared across sessions.
-            owns_socket?: boolean()
+            wire: module()
           }
   end
 
   defstruct [
     :config,
     # ----- Socket state -----
+    # `{module, pid}`, resolved from `config.socket` in `init/1`.
+    :socket,
     # Monitor ref on the socket-owner process, so this actor stops
     # cleanly if it dies.
     :socket_ref,
     # ----- Per-session state -----
     :session,
     :owner_ref,
-    :teardown_fun,
+    :teardown,
     :last_page_id,
+    # True when this actor opened the socket, so it closes it too.
+    owns_socket?: false,
     pending_calls: %{},
     page_ready_waiters: [],
     loads: %{},
@@ -138,18 +139,21 @@ defmodule SurfBoard.Transport.Actor do
 
   Opts:
     * `:config` (required) — a `%Config{}`
-    * `:init_fun` — 0-arity returning `{:ok, %SurfBoard.Session{}}`
-    * `:teardown_fun` — 1-arity called from `terminate/2`
+    * `:acquire` (required) — creates what the session needs in the
+      browser. Called in the actor with the socket's pid; returns
+      `{:ok, %SurfBoard.Session{}, teardown}`, where `teardown` is a
+      0-arity function that undoes it, or `nil` if closing the socket
+      is enough. On `{:error, reason}` it must have cleaned up after
+      itself.
     * `:owner` — process to monitor; when it dies we self-stop
   """
   @spec start_link(keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
   def start_link(opts) do
     config = Keyword.fetch!(opts, :config)
-    init_fun = Keyword.fetch!(opts, :init_fun)
-    teardown_fun = Keyword.fetch!(opts, :teardown_fun)
+    acquire = Keyword.fetch!(opts, :acquire)
     owner = Keyword.get(opts, :owner, self())
 
-    case GenServer.start(__MODULE__, {config, init_fun, teardown_fun, owner}) do
+    case GenServer.start(__MODULE__, {config, acquire, owner}) do
       {:ok, pid} ->
         try do
           session = GenServer.call(pid, :get_session)
@@ -168,40 +172,45 @@ defmodule SurfBoard.Transport.Actor do
 
   # ----- GenServer init -----
 
+  # The owner is monitored before anything exists in the browser. If it
+  # dies while `acquire` runs, its :DOWN waits in the mailbox until
+  # init returns, and then stops us the usual way, teardown included.
   @impl true
-  def init({%Config{socket: {_mod, socket_pid}} = config, init_fun, teardown_fun, owner}) do
+  def init({%Config{socket: {socket_mod, source}} = config, acquire, owner}) do
     Process.flag(:trap_exit, true)
-    ref = Process.monitor(owner)
-    socket_ref = Process.monitor(socket_pid)
-    if config.owns_socket?, do: Process.link(socket_pid)
+    owner_ref = Process.monitor(owner)
 
-    case init_fun.() do
-      {:ok, %SurfBoard.Session{} = session} ->
-        finish_init(config, socket_ref, session, ref, owner, teardown_fun)
+    with {:ok, socket_pid} <- open_socket(socket_mod, source),
+         socket_ref = Process.monitor(socket_pid),
+         {:ok, %SurfBoard.Session{} = session, teardown} <- acquire.(socket_pid) do
+      session = %{session | pid: self()}
+      register(session, owner)
 
-      {:error, reason} ->
-        {:stop, {:init_failed, reason}}
+      {:ok,
+       %__MODULE__{
+         config: config,
+         socket: {socket_mod, socket_pid},
+         owns_socket?: match?({:per_session, _}, source),
+         socket_ref: socket_ref,
+         session: session,
+         owner_ref: owner_ref,
+         teardown: teardown
+       }}
+    else
+      # Stopping takes a linked socket down too.
+      {:error, reason} -> {:stop, {:init_failed, reason}}
     end
+  catch
+    :exit, reason -> {:stop, {:init_failed, {:transport_error, reason}}}
   end
 
-  defp finish_init(config, socket_ref, session, owner_ref, owner, teardown_fun) do
-    session = %{session | pid: self()}
+  defp open_socket(_socket_mod, {:shared, pid}), do: {:ok, pid}
+  defp open_socket(socket_mod, {:per_session, ws_url}), do: socket_mod.start_link(ws_url)
 
-    try do
-      SurfBoard.Transport.SessionStore.register(session, owner)
-    catch
-      :exit, _ -> :ok
-    end
-
-    state = %__MODULE__{
-      config: config,
-      socket_ref: socket_ref,
-      session: session,
-      owner_ref: owner_ref,
-      teardown_fun: teardown_fun
-    }
-
-    {:ok, state}
+  defp register(session, owner) do
+    SurfBoard.Transport.SessionStore.register(session, owner)
+  catch
+    :exit, _ -> :ok
   end
 
   # ----- Outbound: the Protocol message contract -----
@@ -260,7 +269,7 @@ defmodule SurfBoard.Transport.Actor do
   def handle_call(
         {:subscribe, event_method, routing_key},
         _from,
-        %{config: %{socket: {socket_mod, socket_pid}}} = state
+        %{socket: {socket_mod, socket_pid}} = state
       ) do
     key = routing_key || state.session.browsing_context || :global
 
@@ -366,7 +375,7 @@ defmodule SurfBoard.Transport.Actor do
 
   def handle_info(
         {:EXIT, pid, reason},
-        %{config: %{socket: {_mod, pid}}} = state
+        %{socket: {_mod, pid}} = state
       ) do
     {:stop, {:socket_exit, reason}, state}
   end
@@ -390,31 +399,23 @@ defmodule SurfBoard.Transport.Actor do
   # ----- Termination -----
 
   @impl true
-  def terminate(
-        _reason,
-        %{config: %{socket: {socket_mod, socket_pid}, owns_socket?: true}} = state
-      ) do
-    finish_terminate(state)
-    socket_mod.close(socket_pid)
-  end
-
-  def terminate(_reason, state), do: finish_terminate(state)
-
-  defp finish_terminate(state) do
+  def terminate(_reason, state) do
     try do
       SurfBoard.Transport.SessionStore.unregister(state.session)
     catch
       :exit, _ -> :ok
     end
 
-    if is_function(state.teardown_fun, 1) do
-      try do
-        state.teardown_fun.(state.session)
-      rescue
-        _ -> :ok
-      catch
-        _, _ -> :ok
-      end
+    try do
+      if state.teardown, do: state.teardown.()
+    rescue
+      _ -> :ok
+    catch
+      _, _ -> :ok
+    end
+
+    with %{owns_socket?: true, socket: {socket_mod, socket_pid}} <- state do
+      socket_mod.close(socket_pid)
     end
 
     :ok
@@ -423,7 +424,7 @@ defmodule SurfBoard.Transport.Actor do
   # ----- Send helpers -----
 
   defp send_inline(
-         %{config: %{socket: {socket_mod, socket_pid}}} = state,
+         %{socket: {socket_mod, socket_pid}} = state,
          method,
          params,
          opts
@@ -437,7 +438,7 @@ defmodule SurfBoard.Transport.Actor do
   end
 
   defp send_inline_cast(
-         %{config: %{socket: {socket_mod, socket_pid}}} = state,
+         %{socket: {socket_mod, socket_pid}} = state,
          method,
          params,
          opts

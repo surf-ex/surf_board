@@ -215,7 +215,7 @@ a new connection mode for an existing vendor).
    above). `Driver.Lightpanda` shows the "one connection per session"
    pattern: `start_session/2` and `connect_session/2` differ only in
    where the URL comes from, and share a private
-   `start_session_acquired/2` helper. `Driver.ChromeCDP` shows the
+   `start_session_at/2` helper. `Driver.ChromeCDP` shows the
    "cache one shared connection, parameterized identically by both
    entry points" pattern. `Driver.Firefox` shows the "one browser and one
    socket that live and die together, only one mode" pattern. A
@@ -304,13 +304,13 @@ a new connection mode for an existing vendor).
      # ----- Session lifecycle -----
 
      def start_session(opts \\ []) do
-       # Acquire a connection (however your driver does that), build a
-       # %SurfBoard.Session{} template, bring up Transport.Actor (see
-       # step 3 below if no existing pattern fits), run post-connection
-       # setup, stash session_opts, return {:ok, session}.
+       # Build a %SurfBoard.Session{} template, bring up Transport.Actor
+       # (see step 3 below), which acquires what the session needs in the
+       # browser, run post-connection setup, stash session_opts, return
+       # {:ok, session}.
        template = build_template(opts)
 
-       # ... acquire connection, call Transport.Actor.start_link/1 ...
+       # ... call Transport.Actor.start_link/1 ...
 
        post_start(session, opts)
      end
@@ -357,21 +357,19 @@ a new connection mode for an existing vendor).
 
    ```elixir
    %Transport.Actor.Config{
-     socket: {module, pid},
-     owns_socket?: boolean,
+     socket: {module, {:shared, pid} | {:per_session, ws_url}},
      load: :buffer | :wake_once,
      wire: YourProtocolWireModule
    }
    ```
 
-   * **`socket`** — the module and pid of the process holding the
-     WebSocket: `SurfBoard.Transport.WebSocket` for CDP,
-     `SurfBoard.Transport.WebSocketClient` for BiDi, or your
+   * **`socket`** — who owns the WebSocket. `{:shared, pid}` if your
+     driver opens it and it outlives the session (`Driver.ChromeCDP`,
+     `Driver.Firefox`); `{:per_session, ws_url}` if the actor should
+     open one for just this session, and close it when the session ends
+     (`Driver.Lightpanda`). The module is `SurfBoard.Transport.WebSocket`
+     for CDP, `SurfBoard.Transport.WebSocketClient` for BiDi, or your
      protocol's equivalent.
-   * **`owns_socket?`** — `true` if that socket serves only this
-     session, so the actor closes it when the session ends
-     (`Driver.Lightpanda`); `false` (the default) if the driver owns
-     it (`Driver.ChromeCDP`, `Driver.Firefox`).
    * **`load`** — `:buffer` if your protocol's load-milestone event can
      fire more than once and should persist until consumed (CDP's
      `Page.lifecycleEvent`); `:wake_once` if it fires exactly once per
@@ -384,28 +382,31 @@ a new connection mode for an existing vendor).
      decoder module (`SurfBoard.Clients.CDP.Wire` or
      `SurfBoard.Clients.BiDi.Wire` today).
 
-   If your vendor speaks CDP, `SurfBoard.Clients.CDP.Acquire` is worth
-   checking before you write your own acquisition sequence — it holds
-   the two connection-acquisition shapes genuinely shared across
-   vendors today, each returning the `acquired` map
-   `SessionBringUp.start_session_from/3` (below) expects:
+   Alongside the config, pass **`acquire`**: a function that takes the
+   socket's pid, creates what the session needs in the browser, and
+   returns `{:ok, session, teardown}`. It runs inside the actor, which
+   is already monitoring the session's owner, so nothing is left behind
+   if the owner dies partway. Don't create anything in the browser
+   before this point. If a later step fails, undo the earlier ones
+   before you return the error, because `teardown` only runs for a
+   session that started. `teardown` can be `nil` if closing the socket is
+   enough.
 
-     * **`Acquire.shared_ws/2`** — the connection is a long-lived
-       WebSocket shared across many sessions: creates a fresh
-       BrowserContext, creates a Target inside it, attaches (flat
-       session); teardown disposes the context, leaving the shared WS
-       alone. Used by `Driver.ChromeCDP`.
-     * **`Acquire.fresh_ws/1`** — the connection is this session's own
-       WebSocket, already open, nothing else using it: creates a
-       Target, attaches — no BrowserContext step, since the whole
-       connection is already scoped to one session; teardown closes
-       the WS. Used by both `Driver.Lightpanda` entry points.
+   If your vendor speaks CDP, `SurfBoard.Clients.CDP.Acquire` has the two
+   shapes shared across vendors today:
 
-   Use `SurfBoard.Clients.CDP.SessionBringUp.start_session_from/3`
-   directly (with the `acquired` map either `Acquire` function
-   returns, or one you build yourself if neither shape fits) rather
-   than writing your own bring-up sequence from scratch — it folds
-   that map into a session template, brings up the actor, and runs the
+     * **`Acquire.shared_ws/1`** — for a `{:shared, pid}` socket: creates
+       a fresh BrowserContext, creates a Target inside it, attaches (flat
+       session); teardown disposes the context. Used by
+       `Driver.ChromeCDP`.
+     * **`Acquire.fresh_ws/1`** — for a `{:per_session, ws_url}` socket:
+       creates a Target, attaches. No BrowserContext and no teardown,
+       since closing the socket ends both. Used by `Driver.Lightpanda`.
+
+   Pass either one (or your own, if neither fits) to
+   `SurfBoard.Clients.CDP.SessionBringUp.start_session/4` rather than
+   writing your own bring-up sequence from scratch — it starts the
+   actor, folds the result into a session template, and runs the
    standard page-lifecycle/bootstrap/frame-tracking init sequence.
    `Transport.Common` (the shared find/load/page-ready/frame-stack
    state machine `Transport.Actor` runs on) needs no changes

@@ -27,7 +27,6 @@ defmodule SurfBoard.Driver.Lightpanda do
   alias SurfBoard.Driver.Spec
   alias SurfBoard.Clients.Frames
   alias SurfBoard.Launcher.{Metadata, UserAgent}
-  alias SurfBoard.Transport.WebSocket
   alias SurfBoard.Clients.Windows
 
   @base_user_agent "Lightpanda/1.0"
@@ -265,7 +264,7 @@ defmodule SurfBoard.Driver.Lightpanda do
       _pid ->
         # credo:disable-for-next-line Credo.Check.Refactor.Apply
         ws_url = apply(@lightpanda_server, :ws_url, [server_name])
-        start_session_acquired(ws_url, opts)
+        start_session_at(ws_url, opts)
     end
   end
 
@@ -286,27 +285,23 @@ defmodule SurfBoard.Driver.Lightpanda do
   """
   @spec connect_session(String.t(), keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
   def connect_session(ws_url, opts \\ []) when is_binary(ws_url) do
-    start_session_acquired(ws_url, opts)
+    start_session_at(ws_url, opts)
   end
 
-  # A fresh WebSocket per session.
+  # A fresh WebSocket per session, opened by the session's actor.
   #
   # Target.setDiscoverTargets isn't sent, because Lightpanda's partial
   # CDP implementation may not support it. So Target.detachedFromTarget
   # won't fire for Lightpanda sessions.
-  defp start_session_acquired(ws_url, opts) do
-    with {:ok, ws_pid} <- WebSocket.start(ws_url) do
-      case Acquire.fresh_ws(ws_pid) do
-        {:ok, acquired} ->
-          with {:ok, session} <-
-                 SessionBringUp.start_session_from(acquired, build_template(opts), opts) do
-            post_start(session, opts)
-          end
-
-        err ->
-          CDPClient.close_ws(ws_pid)
-          err
-      end
+  defp start_session_at(ws_url, opts) do
+    with {:ok, session} <-
+           SessionBringUp.start_session(
+             {:per_session, ws_url},
+             &Acquire.fresh_ws/1,
+             build_template(opts),
+             opts
+           ) do
+      post_start(session, opts)
     end
   end
 

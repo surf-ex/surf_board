@@ -22,10 +22,11 @@ defmodule SurfBoard.WebSocketHostHeaderTest do
   end
 
   test "Remote.BiDi.WebSocketClient upgrade carries Host: localhost" do
+    Process.flag(:trap_exit, true)
     {port, listen_socket} = listen_loopback()
     spawn_accept(listen_socket, self())
     ws_url = "ws://127.0.0.1:#{port}/session/abc"
-    assert {:error, {:upgrade_rejected, 500, _}} = WebSocketClient.start(ws_url)
+    assert {:error, {:upgrade_rejected, 500, _}} = WebSocketClient.start_link(ws_url)
     assert_host_localhost!(port)
   end
 

@@ -89,4 +89,85 @@ defmodule SurfBoard.Transport.ActorTest do
     assert {:stop, :normal, _} =
              Actor.handle_info({:DOWN, ref, :process, self(), :killed}, %Actor{owner_ref: ref})
   end
+
+  describe "startup" do
+    defmodule FakeSocket do
+      use GenServer
+      def start_link(test), do: GenServer.start_link(__MODULE__, test)
+      def close(pid), do: GenServer.stop(pid)
+
+      @impl true
+      def init(:refuse), do: {:stop, :econnrefused}
+
+      def init(test) do
+        send(test, {:socket, self()})
+        {:ok, test}
+      end
+    end
+
+    test "an owner that dies during acquire still gets the teardown" do
+      test = self()
+      socket = start_supervised!({FakeSocket, test})
+
+      owner =
+        spawn(fn ->
+          start_actor({:shared, socket}, fn _ ->
+            send(test, {:acquiring, self()})
+
+            receive do
+              :go -> {:ok, %SurfBoard.Session{}, fn -> send(test, :torn_down) end}
+            end
+          end)
+        end)
+
+      assert_receive {:acquiring, actor}
+      ref = Process.monitor(actor)
+      Process.exit(owner, :kill)
+      send(actor, :go)
+
+      assert_receive :torn_down
+      assert_receive {:DOWN, ^ref, :process, _, :normal}
+      assert Process.alive?(socket)
+    end
+
+    test "a per-session socket is opened by the actor and closed with it" do
+      {:ok, session} =
+        start_actor({:per_session, self()}, fn _ -> {:ok, %SurfBoard.Session{}, nil} end)
+
+      assert_receive {:socket, socket}
+      ref = Process.monitor(socket)
+
+      GenServer.stop(session.pid)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+    end
+
+    test "a failed acquire is returned, and takes a per-session socket down" do
+      assert {:error, :no_tab} =
+               start_actor({:per_session, self()}, fn _ -> {:error, :no_tab} end)
+
+      assert_receive {:socket, socket}
+      ref = Process.monitor(socket)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+    end
+
+    test "a socket lost during acquire is an error, not a caller crash" do
+      socket = start_supervised!({FakeSocket, self()})
+
+      assert {:error, {:transport_error, _}} =
+               start_actor({:shared, socket}, fn pid ->
+                 GenServer.stop(pid)
+                 GenServer.call(pid, :anything)
+               end)
+    end
+
+    test "a refused connection is an error" do
+      assert {:error, :econnrefused} =
+               start_actor({:per_session, :refuse}, fn _ -> flunk("acquired without a socket") end)
+    end
+
+    defp start_actor(socket, acquire) do
+      config = %Actor.Config{socket: {FakeSocket, socket}, load: :buffer, wire: nil}
+      Actor.start_link(config: config, acquire: acquire)
+    end
+  end
 end
