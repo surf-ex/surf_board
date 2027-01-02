@@ -69,6 +69,7 @@ defmodule SurfBoard.Driver.Firefox.Server do
           :use_stdio,
           :stderr_to_stdout,
           :exit_status,
+          env: [{~c"SURF_BOARD_PROFILE_DIR", to_charlist(profile_dir)}],
           args: [firefox | args]
         ]
       )
