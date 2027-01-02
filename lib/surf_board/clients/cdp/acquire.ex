@@ -14,18 +14,14 @@ defmodule SurfBoard.Clients.CDP.Acquire do
   #     connection don't see each other's state; teardown disposes
   #     that context (which kills its targets) but leaves the shared
   #     WS itself alone.
-  #   * `fresh_ws/2` — the connection is this session's own WebSocket,
+  #   * `fresh_ws/1` — the connection is this session's own WebSocket,
   #     already open, nothing else using it (every Driver.Lightpanda
   #     entry point). No BrowserContext step
   #     — the whole connection is already scoped to one session;
-  #     teardown just closes the WS (and, if `on_close` is given, runs
-  #     it too — e.g. killing a spawned binary).
+  #     teardown just closes the WS.
   #
   # Both return `{:ok, acquired} | {:error, term}` where `acquired` is
-  # exactly the map `SessionBringUp.start_session_from/3` takes —
-  # callers merge their own driver-specific `driver_state` fields
-  # (`shared_connection?: true` for ChromeCDP, `server_pid: pid` for
-  # Lightpanda's spawn mode) via `extra_driver_state`.
+  # exactly the map `SessionBringUp.start_session_from/3` takes.
 
   alias SurfBoard.Clients.CDP.Client, as: CDPClient
   alias SurfBoard.Transport.DriverState
@@ -95,29 +91,22 @@ defmodule SurfBoard.Clients.CDP.Acquire do
   @doc """
   Acquires a session on a WebSocket that's already open and scoped to
   just this session: creates a Target, attaches (flat session). No
-  BrowserContext step. Teardown closes `ws_pid`, then calls `on_close`
-  (if given) — e.g. to kill a process this WS came from.
+  BrowserContext step. Teardown closes `ws_pid`.
   """
-  @spec fresh_ws(pid, DriverState.t(), (-> any) | nil) :: {:ok, acquired} | {:error, term}
-  def fresh_ws(ws_pid, extra_driver_state \\ %DriverState{}, on_close \\ nil) do
+  @spec fresh_ws(pid) :: {:ok, acquired} | {:error, term}
+  def fresh_ws(ws_pid) do
     with {:ok, %{"targetId" => target_id}} <-
            WebSocket.send_sync(ws_pid, "Target.createTarget", %{url: "about:blank"}),
          {:ok, session_id} <- CDPClient.attach_to_target(ws_pid, target_id) do
-      teardown = fn _session ->
-        CDPClient.close_ws(ws_pid)
-        if on_close, do: on_close.()
-        :ok
-      end
-
       {:ok,
        %{
          ws_pid: ws_pid,
          target_id: target_id,
          session_id: session_id,
          browser_context_id: nil,
-         teardown_fun: teardown,
+         teardown_fun: fn _session -> CDPClient.close_ws(ws_pid) end,
          owns_socket?: true,
-         driver_state: %{extra_driver_state | target_id: target_id, flat_session_id?: true}
+         driver_state: %DriverState{target_id: target_id, flat_session_id?: true}
        }}
     end
   end

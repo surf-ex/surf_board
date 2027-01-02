@@ -23,8 +23,7 @@ defmodule SurfBoard.Integration.DriverSupervisor do
   default instance might not have anything to start — pass `nil` and
   this is a no-op, matching that function's own `nil`-if-unavailable
   contract) under this supervisor. Entry points with no persistent
-  instance at all, like `Driver.Lightpanda.spawn_session/1`/
-  `connect_session/2`, have no child spec to pass here at all.
+  instance at all, like `Driver.Lightpanda.connect_session/2`, have no child spec to pass here at all.
   """
   def start_default(nil), do: :ok
 

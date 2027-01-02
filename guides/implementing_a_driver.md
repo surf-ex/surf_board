@@ -13,10 +13,9 @@ everywhere.
 a separate module and not a runtime option.** `Driver.ChromeCDP` has
 two ways to get connected — `start_link/1` (spawn and own a local
 Chrome) and `connect/1` (connect to one you don't manage). `Driver.
-Lightpanda` has three — `start_link/1` (spawn and own a shared
-instance every session multiplexes over), `spawn_session/1` (spawn a
-private instance for just one session), `connect_session/2` (connect
-to one this driver never launches). Each mode is its own named
+Lightpanda` also has two — `start_link/1` (spawn and own an instance
+every session shares) and `connect_session/2` (connect to one this
+driver never launches). Each mode is its own named
 function because the modes genuinely fail differently and supervise
 different things (see
 [One vendor, several connection-mode functions](#one-vendor-several-connection-mode-functions)
@@ -150,7 +149,7 @@ suite the same way the other two do.
   `start_session/1` finds it, and wiring up both fails loudly
   (`:already_started`) instead of silently leaving one unreachable.
   If a mode has nothing persistent to hold at all (see
-  `Driver.Lightpanda.spawn_session/1`/`connect_session/2`), it has no
+  `Driver.Lightpanda.connect_session/2`), it has no
   child spec of any kind — nothing to add here. If a mode's default
   instance might not exist (see
   `Driver.Lightpanda.maybe_default_child_spec/0` — returns `nil` when
@@ -183,22 +182,20 @@ has today):
 * **It needs different things supervised (or nothing at all).**
   `Driver.ChromeCDP.start_link/1` supervises a Chrome process and a
   worker holding a cached connection; `connect/1` supervises only the
-  worker (nothing to spawn); `Driver.Lightpanda.spawn_session/1`
-  supervises nothing persistent at all (every session spawns and owns
-  its own binary, killed on teardown). A single `child_spec/1` that
+  worker (nothing to spawn); `Driver.Lightpanda.connect_session/2`
+  supervises nothing at all (every session dials its own connection). A single `child_spec/1` that
   would need to sometimes return a two-child tree, sometimes one
   child, and sometimes `nil` depending on a runtime option is a sign
   the underlying thing being supervised isn't actually one shape —
   which is exactly why `child_spec/1`/`start_link/1` (spawn) and
   `remote_child_spec/0`/`connect/1` (connect) are two separate
   function pairs on `Driver.ChromeCDP`, and why
-  `Driver.Lightpanda.spawn_session/1`/`connect_session/2` have no
-  child spec at all.
+  `Driver.Lightpanda.connect_session/2` has no child spec at all.
 
 What genuinely *is* shared across your modes — the capability `Spec`,
 the session template, post-connection setup, and (where the
 connection-acquisition shape itself matches — see
-`Driver.ChromeCDP`/`Driver.Lightpanda.spawn_session/1`'s shared use of
+`Driver.ChromeCDP` and `Driver.Lightpanda`'s shared use of
 `SessionBringUp`) even parts of the acquisition sequence — should live
 once, in that one function or a private helper both modes call, not be
 duplicated per mode inside the same module. The earlier six-module
@@ -215,12 +212,10 @@ a new connection mode for an existing vendor).
 1. **Create `lib/surf_board/driver/<your_vendor>.ex`** — one file per
    vendor, with one function per connection mode (see
    [One vendor, several connection-mode functions](#one-vendor-several-connection-mode-functions)
-   above). `Driver.Lightpanda` is the best reference — it has three
-   connection modes and shows both patterns: `start_link/1`'s shared
-   instance caches nothing and resolves a URL fresh per call;
-   `spawn_session/1`/`connect_session/2` share a private
-   `start_session_acquired/3` helper that differs only in whether
-   there's a process to spawn/kill. `Driver.ChromeCDP` shows the
+   above). `Driver.Lightpanda` shows the "one connection per session"
+   pattern: `start_session/2` and `connect_session/2` differ only in
+   where the URL comes from, and share a private
+   `start_session_acquired/2` helper. `Driver.ChromeCDP` shows the
    "cache one shared connection, parameterized identically by both
    entry points" pattern. `Driver.Firefox` shows the "one browser and one
    socket that live and die together, only one mode" pattern. A
@@ -282,7 +277,7 @@ a new connection mode for an existing vendor).
      `SurfBoard.Driver.YourVendor` (or `{SurfBoard.Driver.YourVendor, opts}`)
      in a children list resolves through this. Omit entirely if your
      driver has nothing persistent to hold at all (see
-     `Driver.Lightpanda.spawn_session/1`/`connect_session/2`).
+     `Driver.Lightpanda.connect_session/2`).
      """
      def child_spec(opts) do
        name = Keyword.get(opts, :name, @default_name)
@@ -400,20 +395,11 @@ a new connection mode for an existing vendor).
        BrowserContext, creates a Target inside it, attaches (flat
        session); teardown disposes the context, leaving the shared WS
        alone. Used by `Driver.ChromeCDP`.
-     * **`Acquire.fresh_ws/3`** — the connection is this session's own
+     * **`Acquire.fresh_ws/1`** — the connection is this session's own
        WebSocket, already open, nothing else using it: creates a
        Target, attaches — no BrowserContext step, since the whole
        connection is already scoped to one session; teardown closes
-       the WS and, if you pass `on_close`, runs that too (e.g. to kill
-       a process the WS came from). Used by
-       every `Driver.Lightpanda` entry point; only `spawn_session/1`
-       passes `on_close`.
-
-   Both take an `extra_driver_state` (a `%DriverState{}` with whatever
-   fields your vendor needs set — `Driver.ChromeCDP` passes
-   `shared_connection?: true`; `Driver.Lightpanda`'s spawn mode passes
-   `server_pid: pid`) merged onto the `target_id`/`flat_session_id?`
-   fields both shapes set themselves.
+       the WS. Used by both `Driver.Lightpanda` entry points.
 
    Use `SurfBoard.Clients.CDP.SessionBringUp.start_session_from/3`
    directly (with the `acquired` map either `Acquire` function

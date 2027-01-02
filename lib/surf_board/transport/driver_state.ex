@@ -18,7 +18,6 @@ defmodule SurfBoard.Transport.DriverState do
           browser_context_id: String.t() | nil,
           flat_session_id?: boolean(),
           needs_xpath_polyfill?: boolean(),
-          server_pid: pid() | nil,
           shared_connection?: boolean()
         }
 
@@ -26,6 +25,5 @@ defmodule SurfBoard.Transport.DriverState do
             browser_context_id: nil,
             flat_session_id?: false,
             needs_xpath_polyfill?: false,
-            server_pid: nil,
             shared_connection?: false
 end

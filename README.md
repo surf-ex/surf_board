@@ -63,9 +63,8 @@ that module, not a separate module or a runtime option:
   tests: Firefox can't yet give several sessions keyboard focus at once.
 - **`Driver.Lightpanda`** — a lightweight headless browser, faster to start
   and run than Chrome. `start_link/1` spawns and owns a shared instance
-  every session multiplexes over; `spawn_session/1` spawns a private
-  instance for just one session; `connect_session/2` connects to a
-  Lightpanda instance this library never launches.
+  every session shares; `connect_session/2` connects to a Lightpanda
+  instance this library never launches.
 
 ## LiveView awareness
 

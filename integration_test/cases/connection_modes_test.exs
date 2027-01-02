@@ -3,7 +3,7 @@ defmodule SurfBoard.Integration.ConnectionModesTest do
   Coverage for the connection-mode entry points that don't have a
   persistent default instance in test_helper.exs, and so were
   previously exercised by nothing: `Driver.ChromeCDP.connect/1` and
-  `Driver.Lightpanda.spawn_session/1`/`connect_session/2`.
+  `Driver.Lightpanda.connect_session/2`.
 
   Each dials a real, already-running browser process rather than
   spawning a wholly separate one — `Driver.ChromeCDP.connect/1`
@@ -84,18 +84,6 @@ defmodule SurfBoard.Integration.ConnectionModesTest do
     SurfBoard.Driver.ChromeCDP.default_name()
     |> SurfBoard.Driver.ChromeCDP.server_name()
     |> SurfBoard.Driver.Chrome.Server.ws_url()
-  end
-
-  describe "Driver.Lightpanda.spawn_session/1" do
-    test "spawns a private binary and starts a session against it" do
-      {:ok, session} = SurfBoard.Driver.Lightpanda.spawn_session([])
-
-      visit(session, "/index.html")
-      assert current_url(session) =~ "/index.html"
-      assert page_title(session) == "SurfBoard Fixture"
-
-      SurfBoard.end_session(session)
-    end
   end
 
   describe "Driver.Lightpanda.connect_session/2" do
