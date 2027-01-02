@@ -2,8 +2,8 @@ defmodule SurfBoard.Clients.CDP.SessionBringUp do
   @moduledoc false
 
   # CDP session bring-up, shared by ChromeCDP and Lightpanda. They
-  # differ in the socket (shared, or one per session) and in the
-  # matching `Clients.CDP.Acquire` function, and pass both in.
+  # differ in the socket (shared, or one per session), which their
+  # `Transport.Browser` knows about.
   #
   # NOT a generic "any protocol" bring-up module — every step here
   # (folding the acquired connection into a session template, the
@@ -17,9 +17,9 @@ defmodule SurfBoard.Clients.CDP.SessionBringUp do
   alias SurfBoard.Transport.{Actor, WebSocket}
 
   @doc """
-  Starts the session's actor, which connects if it has to, runs
-  `acquire` and folds the result into `template`. Then runs the standard
-  CDP init sequence (page lifecycle, bootstrap, frame tracking).
+  Starts the session's actor, which joins `socket`'s browser, opens a tab
+  and folds the result into `template`. Then runs the standard CDP init
+  sequence (page lifecycle, bootstrap, frame tracking).
 
   `template.capabilities` (user-supplied) is left untouched.
   `template.driver_state` is treated as the driver's fixed, vendor-level
@@ -30,16 +30,15 @@ defmodule SurfBoard.Clients.CDP.SessionBringUp do
   Returns `{:ok, %SurfBoard.Session{}}` ready for callers to use.
   """
   @spec start_session(
-          {:shared, pid} | {:per_session, String.t()},
-          (pid -> {:ok, Acquire.acquired()} | {:error, term}),
+          {:browser, GenServer.server()} | {:per_session, String.t()},
           SurfBoard.Session.t(),
           keyword
         ) :: {:ok, SurfBoard.Session.t()} | {:error, term}
-  def start_session(socket, acquire, template, opts) do
+  def start_session(socket, template, opts) do
     with {:ok, session} <-
            Actor.start_link(
              config: %Actor.Config{socket: {WebSocket, socket}, load: :buffer, wire: Wire},
-             acquire: &acquire_session(&1, acquire, template),
+             acquire: &open_session(&1, &2, template),
              owner: Keyword.get(opts, :owner, self())
            ) do
       :ok = CDPClient.enable_page_lifecycle_events(session)
@@ -50,8 +49,8 @@ defmodule SurfBoard.Clients.CDP.SessionBringUp do
   end
 
   # Runs in the actor.
-  defp acquire_session(ws_pid, acquire, template) do
-    with {:ok, acquired} <- acquire.(ws_pid) do
+  defp open_session(ws_pid, context, template) do
+    with {:ok, acquired} <- Acquire.open_tab(ws_pid, context) do
       session = %{
         template
         | ws_pid: ws_pid,

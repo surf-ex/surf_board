@@ -111,7 +111,7 @@ defmodule SurfBoard.Transport.ActorTest do
 
       owner =
         spawn(fn ->
-          start_actor({:shared, socket}, fn _ ->
+          start_actor({:shared, socket}, fn _, _ ->
             send(test, {:acquiring, self()})
 
             receive do
@@ -132,7 +132,7 @@ defmodule SurfBoard.Transport.ActorTest do
 
     test "a per-session socket is opened by the actor and closed with it" do
       {:ok, session} =
-        start_actor({:per_session, self()}, fn _ -> {:ok, %SurfBoard.Session{}, nil} end)
+        start_actor({:per_session, self()}, fn _, _ -> {:ok, %SurfBoard.Session{}, nil} end)
 
       assert_receive {:socket, socket}
       ref = Process.monitor(socket)
@@ -143,7 +143,7 @@ defmodule SurfBoard.Transport.ActorTest do
 
     test "a failed acquire is returned, and takes a per-session socket down" do
       assert {:error, :no_tab} =
-               start_actor({:per_session, self()}, fn _ -> {:error, :no_tab} end)
+               start_actor({:per_session, self()}, fn _, _ -> {:error, :no_tab} end)
 
       assert_receive {:socket, socket}
       ref = Process.monitor(socket)
@@ -154,7 +154,7 @@ defmodule SurfBoard.Transport.ActorTest do
       socket = start_supervised!({FakeSocket, self()})
 
       assert {:error, {:transport_error, _}} =
-               start_actor({:shared, socket}, fn pid ->
+               start_actor({:shared, socket}, fn pid, _ ->
                  GenServer.stop(pid)
                  GenServer.call(pid, :anything)
                end)
@@ -162,7 +162,9 @@ defmodule SurfBoard.Transport.ActorTest do
 
     test "a refused connection is an error" do
       assert {:error, :econnrefused} =
-               start_actor({:per_session, :refuse}, fn _ -> flunk("acquired without a socket") end)
+               start_actor({:per_session, :refuse}, fn _, _ ->
+                 flunk("acquired without a socket")
+               end)
     end
 
     defp start_actor(socket, acquire) do

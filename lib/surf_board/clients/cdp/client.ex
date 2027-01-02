@@ -82,28 +82,9 @@ defmodule SurfBoard.Clients.CDP.Client do
 
   # ----- Session/connection lifecycle -----
   #
-  # Raw connection-teardown/attach primitives used by drivers during
-  # session bring-up and teardown (not by Browser/Element — those go
-  # through Protocol.stop/1). Callers pass a raw `ws_pid` rather than a
-  # `%Session{}` because these run before a session struct exists
-  # (attach) or after its actor has already stopped (teardown).
-
-  @doc """
-  Teardown that disposes a Chrome BrowserContext on a shared WS.
-  """
-  @spec dispose_browser_context(pid, String.t()) :: :ok
-  def dispose_browser_context(ws_pid, ctx_id)
-      when is_pid(ws_pid) and is_binary(ctx_id) do
-    try do
-      SurfBoard.Transport.WebSocket.send_sync(ws_pid, "Target.disposeBrowserContext", %{
-        browserContextId: ctx_id
-      })
-    catch
-      :exit, _ -> :ok
-    end
-
-    :ok
-  end
+  # Raw connect/attach primitives used during session bring-up. Callers
+  # pass a raw `ws_pid` rather than a `%Session{}` because these run
+  # before a session struct exists.
 
   @doc """
   Calls `attachToTarget(targetId, flatten: true)` on `ws_pid` and

@@ -146,18 +146,48 @@ defmodule SurfBoard do
   use Application
 
   alias SurfBoard.Session
-  alias SurfBoard.Transport.Protocol
+  alias SurfBoard.Transport.{Browser, Protocol}
 
   @doc false
   def start(_type, _args) do
     SurfBoard.Transport.Timing.setup()
 
-    children = [
-      {SurfBoard.Transport.SessionStore, [name: SurfBoard.Transport.SessionStore]}
-    ]
+    Supervisor.start_link([], strategy: :one_for_one, name: SurfBoard.Supervisor)
+  end
 
-    opts = [strategy: :one_for_one, name: SurfBoard.Supervisor]
-    Supervisor.start_link(children, opts)
+  @doc """
+  Starts a session in a running browser, whichever driver it uses.
+
+  `browser` is the name (or pid) it was started under:
+
+      {:ok, _} = SurfBoard.Driver.ChromeCDP.start_link(name: MyApp.Chrome)
+      {:ok, session} = SurfBoard.start_session(MyApp.Chrome, window_size: [width: 800, height: 600])
+
+  Options are the driver's own `start_session/2` options.
+  """
+  @spec start_session(GenServer.server(), keyword) :: {:ok, Session.t()} | {:error, term}
+  def start_session(browser, opts \\ []), do: Browser.driver(browser).start_session(browser, opts)
+
+  @doc """
+  The sessions open in `browser`. One that's still starting isn't
+  included until it's ready.
+  """
+  @spec sessions(GenServer.server()) :: [Session.t()]
+  def sessions(browser), do: Browser.sessions(browser)
+
+  @doc """
+  Ends every session in `browser`, including any still starting. The
+  browser keeps running.
+  """
+  @spec end_sessions(GenServer.server()) :: :ok
+  def end_sessions(browser) do
+    browser
+    |> Browser.actors()
+    |> Task.async_stream(&Protocol.stop(%Session{pid: &1}),
+      max_concurrency: 16,
+      timeout: :infinity
+    )
+    |> Stream.run()
   end
 
   @doc """

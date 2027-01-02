@@ -14,12 +14,15 @@ defmodule SurfBoard.Transport.Actor do
   # each driver's start_session/1), covering the two axes that
   # actually vary:
   #
-  #   * `socket` — the socket-owner process commands route through:
-  #                `{module, {:shared, pid}}` for one that outlives the
-  #                session (ChromeCDP, Firefox), or `{module,
-  #                {:per_session, ws_url}}` for one this actor opens
-  #                itself and takes down with it (Lightpanda). The
-  #                module is `SurfBoard.Transport.WebSocket` for CDP or
+  #   * `socket` — the socket-owner process commands route through.
+  #                Usually `{module, {:browser, browser}}`: the
+  #                `Transport.Browser` says which to use, either
+  #                `{:shared, pid}` for one that outlives the session
+  #                (ChromeCDP, Firefox), or `{:per_session, ws_url}` for
+  #                one this actor opens itself and takes down with it
+  #                (Lightpanda). Either can also be given directly, for
+  #                a session that belongs to no `Browser`. The module is
+  #                `SurfBoard.Transport.WebSocket` for CDP or
   #                `SurfBoard.Transport.WebSocketClient` for BiDi. Both
   #                implement the identical `cast_send/5` contract (fire
   #                the send, return a wire id, deliver the reply later
@@ -56,7 +59,7 @@ defmodule SurfBoard.Transport.Actor do
 
   use GenServer
 
-  alias SurfBoard.Transport.Common
+  alias SurfBoard.Transport.{Browser, Common}
 
   defmodule Config do
     @moduledoc false
@@ -64,7 +67,9 @@ defmodule SurfBoard.Transport.Actor do
     @enforce_keys [:socket, :load, :wire]
     defstruct [:socket, :load, :wire]
 
-    @type socket :: {module(), {:shared, pid()} | {:per_session, String.t()}}
+    @type socket ::
+            {module(),
+             {:browser, GenServer.server()} | {:shared, pid()} | {:per_session, String.t()}}
 
     @type t :: %__MODULE__{
             socket: socket(),
@@ -84,6 +89,10 @@ defmodule SurfBoard.Transport.Actor do
     # Monitor ref on the socket-owner process, so this actor stops
     # cleanly if it dies.
     :socket_ref,
+    # The `Transport.Browser` this session belongs to, if any, and our
+    # monitor on it.
+    :browser,
+    :browser_ref,
     # ----- Per-session state -----
     :session,
     :owner_ref,
@@ -140,11 +149,11 @@ defmodule SurfBoard.Transport.Actor do
   Opts:
     * `:config` (required) — a `%Config{}`
     * `:acquire` (required) — creates what the session needs in the
-      browser. Called in the actor with the socket's pid; returns
-      `{:ok, %SurfBoard.Session{}, teardown}`, where `teardown` is a
-      0-arity function that undoes it, or `nil` if closing the socket
-      is enough. On `{:error, reason}` it must have cleaned up after
-      itself.
+      browser. Called in the actor with the socket's pid and the
+      browser context to work in (`nil` if the browser doesn't use
+      them); returns `{:ok, %SurfBoard.Session{}, teardown}`, where
+      `teardown` is a 0-arity function that undoes whatever closing the
+      context or socket won't, or `nil`.
     * `:owner` — process to monitor; when it dies we self-stop
   """
   @spec start_link(keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
@@ -173,18 +182,21 @@ defmodule SurfBoard.Transport.Actor do
   # ----- GenServer init -----
 
   # The owner is monitored before anything exists in the browser. If it
-  # dies while `acquire` runs, its :DOWN waits in the mailbox until
-  # init returns, and then stops us the usual way, teardown included.
+  # dies while we start, its :DOWN waits in the mailbox until init
+  # returns, and then stops us the usual way, teardown included. If we
+  # fail or are killed, the `Browser` closes the context.
   @impl true
   def init({%Config{socket: {socket_mod, source}} = config, acquire, owner}) do
     Process.flag(:trap_exit, true)
     owner_ref = Process.monitor(owner)
+    browser = browser_pid(source)
 
-    with {:ok, socket_pid} <- open_socket(socket_mod, source),
+    with {:ok, source, context} <- join(browser, source),
+         {:ok, socket_pid} <- open_socket(socket_mod, source),
          socket_ref = Process.monitor(socket_pid),
-         {:ok, %SurfBoard.Session{} = session, teardown} <- acquire.(socket_pid) do
+         {:ok, %SurfBoard.Session{} = session, teardown} <- acquire.(socket_pid, context) do
       session = %{session | pid: self()}
-      register(session, owner)
+      if browser, do: :ok = Browser.ready(browser, session)
 
       {:ok,
        %__MODULE__{
@@ -192,6 +204,8 @@ defmodule SurfBoard.Transport.Actor do
          socket: {socket_mod, socket_pid},
          owns_socket?: match?({:per_session, _}, source),
          socket_ref: socket_ref,
+         browser: browser,
+         browser_ref: browser && Process.monitor(browser),
          session: session,
          owner_ref: owner_ref,
          teardown: teardown
@@ -204,14 +218,14 @@ defmodule SurfBoard.Transport.Actor do
     :exit, reason -> {:stop, {:init_failed, {:transport_error, reason}}}
   end
 
+  defp browser_pid({:browser, browser}), do: GenServer.whereis(browser) || exit(:noproc)
+  defp browser_pid(_source), do: nil
+
+  defp join(nil, source), do: {:ok, source, nil}
+  defp join(browser, _source), do: Browser.join(browser)
+
   defp open_socket(_socket_mod, {:shared, pid}), do: {:ok, pid}
   defp open_socket(socket_mod, {:per_session, ws_url}), do: socket_mod.start_link(ws_url)
-
-  defp register(session, owner) do
-    SurfBoard.Transport.SessionStore.register(session, owner)
-  catch
-    :exit, _ -> :ok
-  end
 
   # ----- Outbound: the Protocol message contract -----
 
@@ -373,6 +387,11 @@ defmodule SurfBoard.Transport.Actor do
     {:stop, :normal, state}
   end
 
+  # Nobody would know about this session any more.
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{browser_ref: ref} = state) do
+    {:stop, {:browser_down, reason}, state}
+  end
+
   def handle_info(
         {:EXIT, pid, reason},
         %{socket: {_mod, pid}} = state
@@ -401,17 +420,17 @@ defmodule SurfBoard.Transport.Actor do
   @impl true
   def terminate(_reason, state) do
     try do
-      SurfBoard.Transport.SessionStore.unregister(state.session)
-    catch
-      :exit, _ -> :ok
-    end
-
-    try do
       if state.teardown, do: state.teardown.()
     rescue
       _ -> :ok
     catch
       _, _ -> :ok
+    end
+
+    try do
+      if state.browser, do: Browser.leave(state.browser)
+    catch
+      :exit, _ -> :ok
     end
 
     with %{owns_socket?: true, socket: {socket_mod, socket_pid}} <- state do
