@@ -22,7 +22,7 @@ defmodule SurfBoard.Driver.Lightpanda do
 
   alias SurfBoard.DependencyError
   alias SurfBoard.Clients.CDP.Client, as: CDPClient
-  alias SurfBoard.Clients.CDP.SessionBringUp
+  alias SurfBoard.Clients.CDP.Session, as: CDPSession
   alias SurfBoard.Clients.Dialogs
   alias SurfBoard.Driver.Spec
   alias SurfBoard.Clients.Frames
@@ -291,7 +291,7 @@ defmodule SurfBoard.Driver.Lightpanda do
   """
   @spec connect_session(String.t(), keyword) :: {:ok, SurfBoard.Session.t()} | {:error, term}
   def connect_session(ws_url, opts \\ []) when is_binary(ws_url) do
-    start_session_on({:per_session, ws_url}, opts)
+    start_session_on({:url, ws_url}, opts)
   end
 
   # A fresh WebSocket per session, opened by the session's actor.
@@ -299,8 +299,8 @@ defmodule SurfBoard.Driver.Lightpanda do
   # Target.setDiscoverTargets isn't sent, because Lightpanda's partial
   # CDP implementation may not support it. So Target.detachedFromTarget
   # won't fire for Lightpanda sessions.
-  defp start_session_on(socket, opts) do
-    with {:ok, session} <- SessionBringUp.start_session(socket, build_template(opts), opts) do
+  defp start_session_on(connect_to, opts) do
+    with {:ok, session} <- CDPSession.start(connect_to, build_template(opts), opts) do
       post_start(session, opts)
     end
   end

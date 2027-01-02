@@ -195,7 +195,7 @@ What genuinely *is* shared across your modes — the capability `Spec`,
 the session template, post-connection setup, and (where the
 connection-acquisition shape itself matches — see
 `Driver.ChromeCDP` and `Driver.Lightpanda`'s shared use of
-`SessionBringUp`) even parts of the acquisition sequence — should live
+`Clients.CDP.Session`) even parts of the acquisition sequence — should live
 once, in that one function or a private helper both modes call, not be
 duplicated per mode inside the same module. The earlier six-module
 split duplicated all of that across separate files instead; folding
@@ -382,18 +382,20 @@ a new connection mode for an existing vendor).
 
    ```elixir
    %Transport.Actor.Config{
-     socket: {module, {:browser, name}},
+     connect_to: {:browser, name},
+     socket_mod: SurfBoard.Transport.WebSocket,
      load: :buffer | :wake_once,
      wire: YourProtocolWireModule
    }
    ```
 
-   * **`socket`** — the `Transport.Browser` to join, which says whether to
-     use its shared socket or open one. For a session that belongs to no
-     `Browser`, pass `{:per_session, ws_url}` instead
-     (`Driver.Lightpanda.connect_session/2`). The module is `SurfBoard.Transport.WebSocket`
-     for CDP, `SurfBoard.Transport.WebSocketClient` for BiDi, or your
-     protocol's equivalent.
+   * **`connect_to`** — the `Transport.Browser` to join, which answers
+     with the socket to use. For a session that belongs to no `Browser`,
+     pass `{:url, ws_url}` instead
+     (`Driver.Lightpanda.connect_session/2`).
+   * **`socket_mod`** — `SurfBoard.Transport.WebSocket` for CDP,
+     `SurfBoard.Transport.WebSocketClient` for BiDi, or your protocol's
+     equivalent.
    * **`load`** — `:buffer` if your protocol's load-milestone event can
      fire more than once and should persist until consumed (CDP's
      `Page.lifecycleEvent`); `:wake_once` if it fires exactly once per
@@ -416,9 +418,8 @@ a new connection mode for an existing vendor).
    for a session that started and wasn't killed.
 
    If your vendor speaks CDP, call
-   `SurfBoard.Clients.CDP.SessionBringUp.start_session/3` rather than
-   writing your own bring-up sequence — it starts the actor, opens a tab
-   (`Clients.CDP.Acquire.open_tab/2`), folds the result into a session
+   `SurfBoard.Clients.CDP.Session.start/3` rather than writing your own
+   bring-up sequence — it starts the actor, opens a tab, folds the result into a session
    template, and runs the standard page-lifecycle/bootstrap/frame-tracking
    init sequence.
    `Transport.Common` (the shared find/load/page-ready/frame-stack

@@ -14,14 +14,12 @@ defmodule SurfBoard.Transport.Actor do
   # each driver's start_session/1), covering the two axes that
   # actually vary:
   #
-  #   * `socket` — the socket-owner process commands route through.
-  #                Usually `{module, {:browser, browser}}`: the
-  #                `Transport.Browser` says which to use, either
-  #                `{:shared, pid}` for one that outlives the session
-  #                (ChromeCDP, Firefox), or `{:per_session, ws_url}` for
-  #                one this actor opens itself and takes down with it
-  #                (Lightpanda). Either can also be given directly, for
-  #                a session that belongs to no `Browser`. The module is
+  #   * `connect_to` — usually `{:browser, browser}`: the
+  #                `Transport.Browser` to join, which answers with the
+  #                socket to use. `{:url, ws_url}` opens a socket to that
+  #                address instead, for a session that belongs to no
+  #                `Browser`.
+  #   * `socket_mod` — what talks to the socket:
   #                `SurfBoard.Transport.WebSocket` for CDP or
   #                `SurfBoard.Transport.WebSocketClient` for BiDi. Both
   #                implement the identical `cast_send/5` contract (fire
@@ -64,15 +62,14 @@ defmodule SurfBoard.Transport.Actor do
   defmodule Config do
     @moduledoc false
 
-    @enforce_keys [:socket, :load, :wire]
-    defstruct [:socket, :load, :wire]
+    @enforce_keys [:connect_to, :socket_mod, :load, :wire]
+    defstruct [:connect_to, :socket_mod, :load, :wire]
 
-    @type socket ::
-            {module(),
-             {:browser, GenServer.server()} | {:shared, pid()} | {:per_session, String.t()}}
+    @type connect_to :: {:browser, GenServer.server()} | {:url, ws_url :: String.t()}
 
     @type t :: %__MODULE__{
-            socket: socket(),
+            connect_to: connect_to(),
+            socket_mod: module(),
             load: :buffer | :wake_once,
             # The Wire.handle_event/3-shaped module for this actor's
             # protocol — SurfBoard.Clients.CDP.Wire or
@@ -84,7 +81,7 @@ defmodule SurfBoard.Transport.Actor do
   defstruct [
     :config,
     # ----- Socket state -----
-    # `{module, pid}`, resolved from `config.socket` in `init/1`.
+    # `{module, pid}`, once `init/1` has connected.
     :socket,
     # Monitor ref on the socket-owner process, so this actor stops
     # cleanly if it dies.
@@ -186,12 +183,12 @@ defmodule SurfBoard.Transport.Actor do
   # returns, and then stops us the usual way, teardown included. If we
   # fail or are killed, the `Browser` closes the context.
   @impl true
-  def init({%Config{socket: {socket_mod, source}} = config, acquire, owner}) do
+  def init({%Config{socket_mod: socket_mod} = config, acquire, owner}) do
     Process.flag(:trap_exit, true)
     owner_ref = Process.monitor(owner)
-    browser = browser_pid(source)
+    browser = browser_pid(config.connect_to)
 
-    with {:ok, source, context} <- join(browser, source),
+    with {:ok, source, context} <- find_socket(browser, config.connect_to),
          {:ok, socket_pid} <- open_socket(socket_mod, source),
          socket_ref = Process.monitor(socket_pid),
          {:ok, %SurfBoard.Session{} = session, teardown} <- acquire.(socket_pid, context) do
@@ -219,10 +216,11 @@ defmodule SurfBoard.Transport.Actor do
   end
 
   defp browser_pid({:browser, browser}), do: GenServer.whereis(browser) || exit(:noproc)
-  defp browser_pid(_source), do: nil
+  defp browser_pid({:url, _}), do: nil
 
-  defp join(nil, source), do: {:ok, source, nil}
-  defp join(browser, _source), do: Browser.join(browser)
+  # Which socket to use, and the context to work in.
+  defp find_socket(nil, {:url, ws_url}), do: {:ok, {:per_session, ws_url}, nil}
+  defp find_socket(browser, {:browser, _}), do: Browser.join(browser)
 
   defp open_socket(_socket_mod, {:shared, pid}), do: {:ok, pid}
   defp open_socket(socket_mod, {:per_session, ws_url}), do: socket_mod.start_link(ws_url)

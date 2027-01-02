@@ -247,7 +247,12 @@ defmodule SurfBoard.Transport.BrowserTest do
 
     Task.async(fn ->
       Actor.start_link(
-        config: %Actor.Config{socket: {FakeSocket, {:browser, browser}}, load: :buffer, wire: nil},
+        config: %Actor.Config{
+          connect_to: {:browser, browser},
+          socket_mod: FakeSocket,
+          load: :buffer,
+          wire: nil
+        },
         acquire: acquire,
         owner: owner
       )

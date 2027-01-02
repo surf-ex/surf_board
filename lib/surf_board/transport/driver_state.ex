@@ -5,7 +5,7 @@ defmodule SurfBoard.Transport.DriverState do
   Distinct from `Session.capabilities` (user-supplied WebDriver/BiDi
   capabilities passed as a `start_session/1` opt): every field here is
   written by a driver's own connection-acquisition step
-  (`Clients.CDP.Acquire`, `Driver.Firefox`, `Transport.Actor`'s
+  (`Clients.CDP.Session`, `Driver.Firefox`, `Transport.Actor`'s
   window-focus handling) and read back by that same
   driver's client/windows/permissions modules — never by a caller.
 

@@ -41,8 +41,7 @@ defmodule SurfBoard.Driver.ChromeCDP do
   #      connects if this is the first session, and opens a fresh
   #      BrowserContext on the shared WS.
   #   2. The actor creates a Target inside it and attaches (flat
-  #      session) — via `SessionBringUp.start_session/3` and
-  #      `Clients.CDP.Acquire.open_tab/2`.
+  #      session) — see `Clients.CDP.Session.start/3`.
   #
   # When the actor ends, however it ends, the `Browser` disposes the
   # BrowserContext (which kills its targets). The shared WS stays.
@@ -56,7 +55,7 @@ defmodule SurfBoard.Driver.ChromeCDP do
 
   alias SurfBoard.DependencyError
   alias SurfBoard.Clients.CDP.Client, as: CDPClient
-  alias SurfBoard.Clients.CDP.SessionBringUp
+  alias SurfBoard.Clients.CDP.Session, as: CDPSession
   alias SurfBoard.Driver.Spec
   alias SurfBoard.Driver.Chrome.Server, as: ChromeServer
   alias SurfBoard.Launcher.{Metadata, UserAgent}
@@ -257,7 +256,7 @@ defmodule SurfBoard.Driver.ChromeCDP do
           {:ok, SurfBoard.Session.t()} | {:error, term}
   def start_session(server, opts) when server != nil and is_list(opts) do
     with {:ok, session} <-
-           SessionBringUp.start_session({:browser, server}, build_template(opts), opts) do
+           CDPSession.start({:browser, server}, build_template(opts), opts) do
       post_start(session, opts)
     end
   end

@@ -144,7 +144,8 @@ defmodule SurfBoard.Driver.Firefox do
     with {:ok, session} <-
            Actor.start_link(
              config: %Actor.Config{
-               socket: {WebSocketClient, {:browser, name}},
+               connect_to: {:browser, name},
+               socket_mod: WebSocketClient,
                load: :wake_once,
                wire: Wire
              },
