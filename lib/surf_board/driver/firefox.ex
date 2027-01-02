@@ -150,10 +150,17 @@ defmodule SurfBoard.Driver.Firefox do
           post_start(session, conn.user_agent, opts)
 
         err ->
-          GenServer.call(name, :checkin)
+          checkin(name)
           err
       end
     end
+  end
+
+  # If the socket was lost, the worker has stopped as well.
+  defp checkin(name) do
+    GenServer.call(name, :checkin)
+  catch
+    :exit, _ -> :ok
   end
 
   defp start_actor(name, socket, opts) do
