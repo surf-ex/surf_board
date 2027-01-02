@@ -73,6 +73,50 @@ defmodule SurfBoard.Integration.SessionLifecycleTest do
     end
   end
 
+  # The worker stops with its socket, so it may be gone by the time the
+  # caller hears that startup failed.
+  @tag :firefox
+  test "firefox: losing the socket while starting a session returns an error" do
+    {:ok, warm_up} = start_test_session(:firefox)
+    SurfBoard.end_session(warm_up)
+    name = SurfBoard.Driver.Firefox.default_name()
+    assert eventually(fn -> :sys.get_state(name).holder == nil end)
+    %{conn: %{socket: socket}} = :sys.get_state(name)
+
+    # Suspended, so the actor is waiting on it when it dies and startup
+    # fails at once, before the worker is back.
+    :sys.suspend(socket)
+
+    # Not start_test_session/1, which retries.
+    starting = Task.async(fn -> SurfBoard.Driver.Firefox.start_session([]) end)
+
+    assert eventually(
+             fn ->
+               case :sys.get_state(name).holder do
+                 {pid, _ref} -> pid != starting.pid
+                 nil -> false
+               end
+             end,
+             5_000,
+             1
+           )
+
+    Process.exit(socket, :kill)
+    assert {:error, _} = Task.await(starting, 40_000)
+
+    # Firefox restarts too. Leave it working for the next test.
+    assert eventually(fn -> firefox_back?() end)
+  end
+
+  defp firefox_back? do
+    case start_test_session(:firefox) do
+      {:ok, session} -> SurfBoard.end_session(session) == :ok
+      {:error, _} -> false
+    end
+  catch
+    :exit, _ -> false
+  end
+
   # What a session holds: its context in the browser or, on Lightpanda,
   # its socket.
   defp in_use(:chrome_cdp) do
@@ -101,8 +145,8 @@ defmodule SurfBoard.Integration.SessionLifecycleTest do
     end)
   end
 
-  defp eventually(fun, tries \\ 60) do
-    fun.() or (tries > 0 and Process.sleep(50) == :ok and eventually(fun, tries - 1))
+  defp eventually(fun, tries \\ 60, wait \\ 50) do
+    fun.() or (tries > 0 and Process.sleep(wait) == :ok and eventually(fun, tries - 1, wait))
   end
 
   # Starts a session from a throwaway process, so the test can kill
